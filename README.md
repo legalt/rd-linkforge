@@ -67,10 +67,12 @@ Here `n` is the number of stored elements, `N` is the TopK heap capacity, `L` is
 |---|---|---:|---:|
 | LRU | `Get` | O(1) | O(n) |
 | LRU | `Put` | O(1) amortized | O(n) |
-| trie | `Insert` | O(w) | O(w) |
-| trie | `WithPrefix` | O(L + k) | O(L + n) |
+| trie | `Insert` | O(w log σ) | O(w · σ) |
+| trie | `WithPrefix` | O(L log σ + k) | O(L log σ + n) |
 | topk | `Add` | O(log N) | O(log N) |
 | topk | `Result` | O(N log N) | O(N log N) |
+
+Trie nodes store children as a byte-sorted slice (`σ` ≤ 256 is the alphabet size) instead of a fixed `[256]*node` array. That trades an O(1) child lookup for O(log σ) (and an O(σ) shift on insert into a wide node), but a node costs memory proportional to its real fan-out rather than a flat 2 KB, and prefix walks stay in byte order without sorting.
 
 An LRU hit remains O(1) on average even though it changes recency: the hash map finds the list node directly, and `container/list` moves that known node without scanning. The map and doubly linked list are the two structures that make this possible; the O(n) theoretical worst case comes from pathological hash-map behavior rather than list movement.
 
@@ -89,7 +91,7 @@ goos: darwin
 goarch: arm64
 pkg: github.com/legalt/rd-linkforge/pkg/trie
 cpu: Apple M5 Pro
-BenchmarkTrieWithPrefix-18       100862     11349 ns/op    6064 B/op     108 allocs/op
+BenchmarkTrieWithPrefix-18       758163      1579 ns/op    6064 B/op     108 allocs/op
 ```
 
 The LRU hit performs no allocations; the trie query allocates its result strings and growing result slice while returning the matching words.
