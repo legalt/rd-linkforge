@@ -8,6 +8,7 @@ import (
 
 const codeAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
+// CodeGenerator issues fixed-width random codes. It is safe for concurrent use.
 type CodeGenerator struct {
 	mu      sync.Mutex
 	random  io.Reader

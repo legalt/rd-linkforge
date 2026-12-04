@@ -9,6 +9,8 @@ import (
 
 var ErrInvalidN = errors.New("topk: n must be positive")
 
+// Item is a key with its occurrence count. It is a plain value, safe to copy
+// and to share between goroutines as long as nobody mutates it.
 type Item struct {
 	Key   string
 	Count int64
@@ -34,6 +36,8 @@ func (h *itemHeap) Pop() any {
 	return item
 }
 
+// TopK retains the N items with the largest counts. It is not safe for
+// concurrent use.
 type TopK struct {
 	n     int
 	items itemHeap

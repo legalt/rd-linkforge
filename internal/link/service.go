@@ -142,11 +142,7 @@ func (s *Service) Resolve(ctx context.Context, code string) (Link, error) {
 		var err error
 		l, err = s.store.ByCode(ctx, code)
 		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return Link{}, ErrNotFound
-			}
-
-			return Link{}, fmt.Errorf("resolve link: %w", err)
+			return Link{}, fmt.Errorf("resolve link %q: %w", code, err)
 		}
 		if s.cache != nil {
 			s.cache.Put(code, l)
@@ -188,11 +184,7 @@ func (s *Service) Delete(ctx context.Context, ownerID, code string) error {
 
 	l, err := s.store.ByCode(ctx, code)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return ErrNotFound
-		}
-
-		return fmt.Errorf("delete link: %w", err)
+		return fmt.Errorf("delete link %q: %w", code, err)
 	}
 
 	if l.OwnerID != ownerID {
