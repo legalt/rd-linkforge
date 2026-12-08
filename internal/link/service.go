@@ -15,7 +15,9 @@ const (
 )
 
 // Service implements Shortener. The ID counter lives on the pointer, so a
-// value receiver would hand out the same ID forever.
+// value receiver would hand out the same ID forever. Shorten and Delete are not
+// safe for concurrent use. Resolve calls may run concurrently with each other
+// when no Shorten or Delete is running and the cache supports concurrent use.
 type Service struct {
 	store  Store
 	cache  Cache
