@@ -10,6 +10,8 @@ import (
 
 var ErrDuplicateID = errors.New("store: duplicated id")
 
+// Store indexes links in memory. ByCode calls may run concurrently when no
+// Create or Delete is running. Writes require exclusive access.
 type Store struct {
 	byID   map[uint64]link.Link
 	byCode map[string]uint64

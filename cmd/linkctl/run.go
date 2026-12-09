@@ -18,6 +18,8 @@ import (
 	"github.com/legalt/rd-linkforge/internal/store"
 )
 
+const usage = "usage: linkctl {import|export|config|resolve|version} [flags]"
+
 func run(ctx context.Context, args []string, env func(string) (string, bool), stdout, stderr io.Writer) int {
 	if env == nil {
 		env = os.LookupEnv
@@ -33,7 +35,7 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: linkctl {import|export|config|version} [flags]")
+		fmt.Fprintln(stderr, usage)
 		return 2
 	}
 
@@ -41,6 +43,8 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	flags.SetOutput(stderr)
 	var input, database, output string
 	switch args[0] {
+	case "resolve":
+		return runResolve(ctx, flags, args[1:], stdout, stderr)
 	case "import":
 		flags.StringVar(&input, "in", "", "target file (required)")
 		flags.StringVar(&database, "db", "", "JSON Lines database (required)")
@@ -49,7 +53,7 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		flags.StringVar(&output, "out", "", "CSV output file (default stdout)")
 	case "config", "version":
 	default:
-		fmt.Fprintln(stderr, "unknown command; usage: linkctl {import|export|config|version} [flags]")
+		fmt.Fprintln(stderr, "unknown command;", usage)
 		return 2
 	}
 	if err := flags.Parse(args[1:]); err != nil {

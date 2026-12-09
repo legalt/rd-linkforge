@@ -13,8 +13,9 @@ Each file declares exactly one interface alongside its no-op implementation, so 
 ## Layout
 
 ```
-cmd/      linkforged        service binary — prints its version, nothing more
-          linkctl           operator CLI   — import, export, config, version
+cmd/linkforged/             TCP resolver service
+cmd/linkctl/                operator CLI — import, export, config, resolve, version
+Dockerfile                  multi-stage build of the non-root resolver image
 
 pkg/                        reusable libraries — a separate Go module
   shortid/  Codec           base62 encode/decode                       M1
@@ -36,6 +37,7 @@ internal/                   application code
             Verifier        token validation for middleware            M9
             UserStore       account persistence                        M7
   transport/Server          uniform listener lifecycle                 M6 / M8
+  transport/tcp/            persistent line-oriented TCP resolver      M6
   config/   Loader          environment-only configuration             M3
   observability/Metrics     counters and histograms                    M10
 ```
@@ -67,6 +69,21 @@ If the shutdown context expires first, Shutdown cancels pending writes and retur
 ```bash
 go test ./...
 ```
+
+## TCP resolver and Docker
+
+| Request | Response |
+|---|---|
+| `PING` | `PONG` |
+| `RESOLVE <code>` | `OK <target url>` or `ERR not_found` |
+| `QUIT` | Connection closes without a reply |
+```bash
+go run ./cmd/linkctl import -in targets.txt -db links.jsonl
+docker build -t linkforged .
+docker run -d --rm --name linkforged -p 7070:7070 -v "$PWD/links.jsonl:/data/links.jsonl:ro" -e LF_PG_DSN=unused -e LF_MONGO_URI=unused -e LF_JWT_SECRET=0123456789abcdef0123456789abcdef linkforged -db /data/links.jsonl
+go run ./cmd/linkctl resolve 000001
+```
+`docker stop -t 20 linkforged` sends SIGTERM: the server stops accepting connections and wakes idle readers so their sockets close. In-flight commands can reply before disconnecting; after 15 seconds the server cancels unfinished lookups and closes their connections.
 
 ## Complexity
 
@@ -132,7 +149,7 @@ empty or whitespace-only values are treated as unset:
 | `LF_CACHE_SIZE` | `100000` | Positive integer |
 | `LF_LOG_LEVEL` | `info` | debug, info, warn or error, case insensitive |
 
-Only `config` requires the database credentials and JWT secret. Credentials are
+Only `linkctl config` and `linkforged` require the database credentials and JWT secret. Credentials are
 redacted in configuration logs. All commands use `LF_LOG_LEVEL` for logging;
 an invalid level or invalid command usage exits with code 2.
 

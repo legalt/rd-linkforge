@@ -6,10 +6,10 @@ check: vet lint test ## Run every gate CI runs
 BIN_DIR := bin
 
 .PHONY: build
-build: ## Compile all packages and write bin/linkforge
+build: ## Compile all packages and write bin/linkforged
 	go build ./...
 	cd pkg && go build ./...
-	go build -o $(BIN_DIR)/linkforge ./cmd/linkforge
+	go build -o $(BIN_DIR)/linkforged ./cmd/linkforged
 
 .PHONY: clean
 clean:
