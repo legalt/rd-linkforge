@@ -38,7 +38,8 @@ type pipelineConfig struct {
 	flushInterval time.Duration
 }
 
-// Pipeline queues clicks for batch processing.
+// Pipeline is an Ingester whose workers store queued clicks in batches.
+// It is safe for concurrent use. Its zero value drops all clicks.
 type Pipeline struct {
 	cfg pipelineConfig
 
@@ -201,6 +202,10 @@ func (p *Pipeline) flush(ctx context.Context, batch []Click) {
 }
 
 func (p *Pipeline) Submit(c Click) bool {
+	// Only a zero-value Pipeline lacks metrics; it has no queue either.
+	if p.metrics == nil {
+		return false
+	}
 	p.mu.RLock()
 	if !p.closed {
 		select {
@@ -213,9 +218,7 @@ func (p *Pipeline) Submit(c Click) bool {
 		}
 	}
 	p.mu.RUnlock()
-	if p.metrics != nil {
-		p.metrics.ObserveClickDropped()
-	}
+	p.metrics.ObserveClickDropped()
 	return false
 }
 
