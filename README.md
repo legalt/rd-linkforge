@@ -6,7 +6,7 @@ The design is specified in the project TDD; this repository is the skeleton it d
 
 ## Current state
 
-The in-memory store, shortener service, reusable data structures, environment configuration, file I/O and operator CLI are implemented. The remaining interfaces have Null Object implementations that later milestones replace.
+The in-memory store, shortener service, reusable data structures, environment configuration, file I/O and operator CLI are implemented. Click analytics now includes a batched ingestion pipeline and in-memory counters. Persistent click storage is a later milestone.
 
 Each file declares exactly one interface alongside its no-op implementation, so the compile-time contract and its placeholder stay together. Types shared by several interfaces live in the package's `model.go`.
 
@@ -50,6 +50,15 @@ These hold for every milestone.
 2. **The dependency arrow points inwards.** `internal/link` and `internal/click` may not import a transport or a storage package.
 3. **Analytics never blocks a redirect.** `Ingester.Submit` drops events under saturation rather than applying backpressure.
 4. **Every listener shares one lifecycle contract**, which is what makes a single coordinated graceful shutdown possible.
+
+## Concurrency
+
+One goroutine owns the click counters; writers and readers send it requests over a channel.
+The pipeline's RWMutex coordinates worker startup and queue closure with concurrent submissions.
+Submit holds a read lock only to check the queue and try a send: senders can run together, but cannot race with closure.
+Only Shutdown closes the queue, preventing new submissions before it waits for workers.
+Workers drain queued clicks, flush their last batches to the store, and forward successful writes to the sink before exiting.
+If the shutdown context expires first, Shutdown cancels pending writes and returns the context error.
 
 ## Shortener
 
