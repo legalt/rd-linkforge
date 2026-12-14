@@ -23,13 +23,8 @@ var (
 )
 
 func New(id uint64, target string) (Link, error) {
-	if target == "" {
-		return Link{}, ErrEmptyTarget
-	}
-
-	u, err := url.ParseRequestURI(target)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return Link{}, ErrUnsupportedScheme
+	if err := validateTarget(target); err != nil {
+		return Link{}, err
 	}
 
 	return Link{
@@ -38,4 +33,15 @@ func New(id uint64, target string) (Link, error) {
 		Target:    target,
 		CreatedAt: time.Now(),
 	}, nil
+}
+
+func validateTarget(target string) error {
+	if target == "" {
+		return ErrEmptyTarget
+	}
+	u, err := url.ParseRequestURI(target)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return ErrUnsupportedScheme
+	}
+	return nil
 }

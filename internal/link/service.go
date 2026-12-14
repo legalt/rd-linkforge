@@ -14,20 +14,29 @@ const (
 	maxCreateAttempts  = 3
 )
 
-// Service implements Shortener. The ID counter lives on the pointer, so a
-// value receiver would hand out the same ID forever. Shorten and Delete are not
-// safe for concurrent use. Resolve calls may run concurrently with each other
-// when no Shorten or Delete is running and the cache supports concurrent use.
+// Service supports concurrent Resolve, List and Delete with a concurrent store
+// and cache. Concurrent Shorten also requires a CodeGenerator.
 type Service struct {
-	store  Store
-	cache  Cache
-	now    func() time.Time
-	nextID uint64
+	store     Store
+	cache     Cache
+	generator CodeGenerator
+	now       func() time.Time
+	nextID    uint64
 }
 
 var _ Shortener = (*Service)(nil)
 
 type Option func(*Service)
+
+// CodeGenerator issues short codes and must be safe for concurrent use.
+type CodeGenerator interface {
+	Next() (string, error)
+}
+
+// WithCodeGenerator takes codes from g and leaves ID assignment to the store.
+func WithCodeGenerator(g CodeGenerator) Option {
+	return func(s *Service) { s.generator = g }
+}
 
 // Cache is the lookup cache Resolve consults before the store.
 type Cache interface {
@@ -80,7 +89,7 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 		return Link{}, ErrEmptyOwner
 	}
 
-	if _, err := New(s.nextID, req.Target); err != nil {
+	if err := validateTarget(req.Target); err != nil {
 		return Link{}, err
 	}
 
@@ -95,37 +104,34 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 		}
 	}
 
-	attempts := 1
-	if req.Alias == "" {
-		attempts = maxCreateAttempts
-	}
-
-	for range attempts {
-		code := req.Alias
-		if code == "" {
-			code = base62.EncodeWidth(s.nextID, generatedCodeWidth)
+	l := Link{Code: req.Alias, Target: req.Target, OwnerID: req.OwnerID, CreatedAt: now.UTC(), ExpiresAt: req.ExpiresAt}
+	for range maxCreateAttempts {
+		if s.generator == nil {
+			l.ID = s.nextID
+			if req.Alias == "" {
+				l.Code = base62.EncodeWidth(l.ID, generatedCodeWidth)
+			}
+		} else if req.Alias == "" {
+			code, err := s.generator.Next()
+			if err != nil {
+				return Link{}, fmt.Errorf("generate link code: %w", err)
+			}
+			l.Code = code
 		}
 
-		created, err := s.store.Create(ctx, Link{
-			ID:        s.nextID,
-			Code:      code,
-			Target:    req.Target,
-			OwnerID:   req.OwnerID,
-			CreatedAt: now.UTC(),
-			ExpiresAt: req.ExpiresAt,
-		})
-		if err == nil {
-			s.nextID++
-			return created, nil
-		}
-		if !errors.Is(err, ErrAliasTaken) {
+		created, err := s.store.Create(ctx, l)
+		if err != nil && !errors.Is(err, ErrAliasTaken) {
 			return Link{}, fmt.Errorf("create link: %w", err)
 		}
-		if req.Alias != "" {
+		if err != nil && req.Alias != "" {
 			return Link{}, &AliasError{Alias: req.Alias, Err: ErrAliasTaken}
 		}
-
-		s.nextID++
+		if s.generator == nil {
+			s.nextID++
+		}
+		if err == nil {
+			return created, nil
+		}
 	}
 
 	return Link{}, fmt.Errorf("create link: %w", ErrAliasTaken)
