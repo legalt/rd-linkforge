@@ -1,9 +1,12 @@
-// Command linkforged serves link lookups over TCP.
+// Command linkforged serves the link API over HTTP and resolves links over TCP.
 package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,17 +17,27 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/legalt/rd-linkforge/internal/auth"
+	"github.com/legalt/rd-linkforge/internal/click"
 	"github.com/legalt/rd-linkforge/internal/config"
 	"github.com/legalt/rd-linkforge/internal/link"
+	"github.com/legalt/rd-linkforge/internal/store/mongodb"
 	"github.com/legalt/rd-linkforge/internal/store/postgres"
 	"github.com/legalt/rd-linkforge/internal/transport"
+	"github.com/legalt/rd-linkforge/internal/transport/rest"
 	"github.com/legalt/rd-linkforge/internal/transport/tcp"
 	"github.com/legalt/rd-linkforge/pkg/cache"
 	"github.com/legalt/rd-linkforge/pkg/shortid"
 )
 
-const shutdownTimeout = 15 * time.Second
+const (
+	shutdownTimeout = 15 * time.Second
+	cacheTTL        = 5 * time.Minute
+	tokenTTL        = 15 * time.Minute
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -68,26 +81,79 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		fmt.Fprintln(stderr, "migrate: could not apply schema")
 		return 1
 	}
-	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize)
+	client, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI))
+	if err != nil {
+		fmt.Fprintln(stderr, "connect to mongodb: invalid connection settings")
+		return 1
+	}
+	defer func() {
+		if err := client.Disconnect(context.Background()); err != nil {
+			logger.Error("disconnect from mongodb failed")
+		}
+	}()
+	if err := client.Ping(ctx, nil); err != nil {
+		fmt.Fprintln(stderr, "connect to mongodb: connection failed")
+		return 1
+	}
+	clickStore := mongodb.NewClickStore(client.Database("linkforge"))
+	if err := clickStore.EnsureIndexes(ctx); err != nil {
+		fmt.Fprintln(stderr, "connect to mongodb: could not ensure indexes")
+		return 1
+	}
+	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
 	if err != nil {
 		fmt.Fprintf(stderr, "create cache: %v\n", err)
 		return 1
 	}
 	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(lru), link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)))
-	var srv transport.Server = tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger))
-	// A termination signal begins the drain; only its deadline should cancel lookups.
-	if err := srv.Start(context.WithoutCancel(ctx)); err != nil {
-		fmt.Fprintf(stderr, "start resolver: %v\n", err)
+	secret := []byte(cfg.JWTSecret)
+	tokens, err := auth.NewTokens(secret, tokenTTL)
+	if err != nil {
+		fmt.Fprintf(stderr, "configure tokens: %v\n", err)
 		return 1
 	}
-	logger.Info("resolver started", "addr", srv.Addr())
-	<-ctx.Done()
+	accounts := auth.NewService(postgres.NewUserStore(pool), tokens)
+	counters := click.NewCounters()
+	pipeline := click.NewPipeline(clickStore, click.WithSink(counters))
+	pipeline.Start()
+	key := hmac.New(sha256.New, secret)
+	key.Write([]byte("ip-hash"))
+	ready := func(ctx context.Context) error {
+		return errors.Join(pool.Ping(ctx), client.Ping(ctx, nil))
+	}
+	servers := []transport.Server{
+		tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger)),
+		rest.NewServer(cfg.HTTPAddr, svc, rest.WithVerifier(tokens), rest.WithAccounts(accounts), rest.WithIngester(pipeline),
+			rest.WithAggregator(counters), rest.WithIPHashKey(key.Sum(nil)), rest.WithLogger(logger), rest.WithReadiness(ready)),
+	}
+	var startErr error
+	for i, srv := range servers {
+		// A termination signal begins the drain rather than cancelling active requests.
+		if startErr = srv.Start(context.WithoutCancel(ctx)); startErr != nil {
+			fmt.Fprintf(stderr, "start listener: %v\n", startErr)
+			servers = servers[:i]
+			break
+		}
+		logger.Info("listening", "addr", srv.Addr())
+	}
+	if startErr == nil {
+		<-ctx.Done()
+	}
 	drain, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(drain); err != nil {
-		logger.Error("shutdown resolver", "error", err)
+	var stopErr error
+	for _, srv := range servers {
+		stopErr = errors.Join(stopErr, srv.Shutdown(drain))
+	}
+	stopErr = errors.Join(stopErr, pipeline.Shutdown(drain))
+	counters.Close()
+	if stopErr != nil {
+		logger.Error("shutdown", "error", stopErr)
 		return 1
 	}
-	logger.Info("resolver stopped")
+	if startErr != nil {
+		return 1
+	}
+	logger.Info("stopped")
 	return 0
 }
