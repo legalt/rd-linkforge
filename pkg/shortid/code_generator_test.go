@@ -94,3 +94,26 @@ func (zeroReader) Read(p []byte) (int, error) {
 
 var _ io.Reader = (*failOnceReader)(nil)
 var _ io.Reader = zeroReader{}
+
+func TestConcurrentNext(t *testing.T) {
+	const count = 128
+	g := NewCodeGenerator(zeroReader{})
+	codes := make(chan string, count)
+	for range count {
+		go func() {
+			code, err := g.Next()
+			if err != nil {
+				t.Error(err)
+			}
+			codes <- code
+		}()
+	}
+	seen := make(map[string]bool)
+	for range count {
+		code := <-codes
+		if seen[code] {
+			t.Fatalf("duplicate code %q", code)
+		}
+		seen[code] = true
+	}
+}

@@ -3,7 +3,7 @@ package main
 
 import (
 	"context"
-	"flag"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,13 +13,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/legalt/rd-linkforge/internal/config"
 	"github.com/legalt/rd-linkforge/internal/link"
-	"github.com/legalt/rd-linkforge/internal/linkio"
-	"github.com/legalt/rd-linkforge/internal/store"
+	"github.com/legalt/rd-linkforge/internal/store/postgres"
 	"github.com/legalt/rd-linkforge/internal/transport"
 	"github.com/legalt/rd-linkforge/internal/transport/tcp"
 	"github.com/legalt/rd-linkforge/pkg/cache"
+	"github.com/legalt/rd-linkforge/pkg/shortid"
 )
 
 const shutdownTimeout = 15 * time.Second
@@ -32,15 +34,8 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, env func(string) (string, bool), stderr io.Writer) int {
-	flags := flag.NewFlagSet("linkforged", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	db := flags.String("db", "", "JSON Lines database (required)")
-	flags.Usage = func() { fmt.Fprintln(stderr, "usage: linkforged -db FILE") }
-	if err := flags.Parse(args); err != nil {
-		return 2
-	}
-	if *db == "" || flags.NArg() != 0 {
-		flags.Usage()
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: linkforged")
 		return 2
 	}
 
@@ -59,31 +54,33 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		fmt.Fprintf(stderr, "invalid configuration: %v\n", err)
 		return 1
 	}
-	links, err := linkio.LoadFile(*db)
+	pool, err := pgxpool.New(ctx, cfg.PGDSN)
 	if err != nil {
-		fmt.Fprintf(stderr, "load database: %v\n", err)
+		fmt.Fprintln(stderr, "connect to postgres: invalid connection settings")
 		return 1
 	}
-	st := store.New()
-	for _, l := range links {
-		if _, err := st.Create(ctx, l); err != nil {
-			fmt.Fprintf(stderr, "restore link %q: %v\n", l.Code, err)
-			return 1
-		}
+	defer pool.Close()
+	if err := pool.Ping(ctx); err != nil {
+		fmt.Fprintln(stderr, "connect to postgres: connection failed")
+		return 1
+	}
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		fmt.Fprintln(stderr, "migrate: could not apply schema")
+		return 1
 	}
 	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize)
 	if err != nil {
 		fmt.Fprintf(stderr, "create cache: %v\n", err)
 		return 1
 	}
-	svc := link.NewService(st, link.WithCache(lru))
+	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(lru), link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)))
 	var srv transport.Server = tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger))
 	// A termination signal begins the drain; only its deadline should cancel lookups.
 	if err := srv.Start(context.WithoutCancel(ctx)); err != nil {
 		fmt.Fprintf(stderr, "start resolver: %v\n", err)
 		return 1
 	}
-	logger.Info("resolver started", "addr", srv.Addr(), "links", len(links))
+	logger.Info("resolver started", "addr", srv.Addr())
 	<-ctx.Done()
 	drain, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()

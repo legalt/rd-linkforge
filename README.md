@@ -6,7 +6,7 @@ The design is specified in the project TDD; this repository is the skeleton it d
 
 ## Current state
 
-The in-memory store, shortener service, reusable data structures, environment configuration, file I/O and operator CLI are implemented. Click analytics now includes a batched ingestion pipeline and in-memory counters. Persistent click storage is a later milestone.
+The TCP resolver reads links from PostgreSQL. Click analytics includes batch ingestion, in-memory counters and a MongoDB store; the pipeline is not yet wired to MongoDB.
 
 Each file declares exactly one interface alongside its no-op implementation, so the compile-time contract and its placeholder stay together. Types shared by several interfaces live in the package's `model.go`.
 
@@ -27,6 +27,8 @@ pkg/                        reusable libraries — a separate Go module
   topk/     TopK            bounded best-N heap                        M4
 
 internal/                   application code
+  store/postgres/           link and user persistence                  M7
+  store/mongodb/            raw click storage and retention            M7
   link/     Store           link persistence, declared by its consumer M1 / M7
             Shortener       the domain service behind every transport  M2
   click/    Ingester        non-blocking submission from the hot path  M5
@@ -64,26 +66,40 @@ If the shutdown context expires first, Shutdown cancels pending writes and retur
 
 ## Shortener
 
-`link.Service` implements `link.Shortener`. It checks a shorten request, issues the next ID, and stores the link. Resolve returns the link for a code and rejects one that has expired. List returns an owner's links a page at a time, including expired ones. Delete removes a link when the caller owns it.
+`link.Service` validates shorten requests. With a code generator, it retries code collisions and leaves ID assignment to the store; without one, it issues sequential IDs and codes. Resolve rejects expired links. List returns an owner's links a page at a time, including expired ones. Delete requires ownership.
 
 ```bash
 go test ./...
 ```
 
-## TCP resolver and Docker
+## Databases
+
+PostgreSQL enforces uniqueness for links and accounts. MongoDB indexes append-only clicks by `(code, ts)` and expires them after 90 days using a TTL index on `ts`.
+
+- `users`: UUID primary key; unique index on `lower(email)` prevents case-only duplicates.
+- `links`: bigint primary key, unique `code` for lookups, and `(owner_id, id)` for pagination.
+```bash
+docker compose up -d --wait postgres mongo
+export LF_TEST_PG_DSN=postgres://postgres:linkforge@localhost:5432/linkforge
+export LF_TEST_MONGO_URI=mongodb://localhost:27017
+go test -race -cover ./... && (cd pkg && go test -race ./...)
+docker compose up -d --build --wait
+```
+
+## TCP resolver
 
 | Request | Response |
 |---|---|
 | `PING` | `PONG` |
 | `RESOLVE <code>` | `OK <target url>` or `ERR not_found` |
 | `QUIT` | Connection closes without a reply |
+
 ```bash
-go run ./cmd/linkctl import -in targets.txt -db links.jsonl
-docker build -t linkforged .
-docker run -d --rm --name linkforged -p 7070:7070 -v "$PWD/links.jsonl:/data/links.jsonl:ro" -e LF_PG_DSN=unused -e LF_MONGO_URI=unused -e LF_JWT_SECRET=0123456789abcdef0123456789abcdef linkforged -db /data/links.jsonl
-go run ./cmd/linkctl resolve 000001
+docker compose exec postgres psql -U postgres -d linkforge -c "INSERT INTO links (code, target_url, owner_id) VALUES ('hello1', 'https://go.dev', 'u1')"
+go run ./cmd/linkctl resolve hello1
 ```
-`docker stop -t 20 linkforged` sends SIGTERM: the server stops accepting connections and wakes idle readers so their sockets close. In-flight commands can reply before disconnecting; after 15 seconds the server cancels unfinished lookups and closes their connections.
+
+`docker compose stop app` sends SIGTERM: the server stops accepting connections and wakes idle readers so their sockets close.
 
 ## Complexity
 
@@ -159,7 +175,6 @@ make build
 make test
 make cover
 make bench
-make tidy
 ```
 
 Requires Go 1.25+. Linting uses [golangci-lint](https://golangci-lint.run) (`brew install golangci-lint`).
