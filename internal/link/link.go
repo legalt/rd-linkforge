@@ -40,7 +40,7 @@ func validateTarget(target string) error {
 		return ErrEmptyTarget
 	}
 	u, err := url.ParseRequestURI(target)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return ErrUnsupportedScheme
 	}
 	return nil

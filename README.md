@@ -6,14 +6,14 @@ The design is specified in the project TDD; this repository is the skeleton it d
 
 ## Current state
 
-The TCP resolver reads links from PostgreSQL. Click analytics includes batch ingestion, in-memory counters and a MongoDB store; the pipeline is not yet wired to MongoDB.
+The HTTP API and TCP resolver share PostgreSQL-backed links and a five-minute redirect cache. HTTP redirects submit clicks for batch storage in MongoDB. Statistics come from in-memory counters and start empty after a restart; stored click events survive.
 
 Each file declares exactly one interface alongside its no-op implementation, so the compile-time contract and its placeholder stay together. Types shared by several interfaces live in the package's `model.go`.
 
 ## Layout
 
 ```
-cmd/linkforged/             TCP resolver service
+cmd/linkforged/             HTTP API and TCP resolver
 cmd/linkctl/                operator CLI — import, export, config, resolve, version
 Dockerfile                  multi-stage build of the non-root resolver image
 
@@ -35,11 +35,12 @@ internal/                   application code
             Store           append-only raw event persistence          M7
             Aggregator      time series and top-N queries              M5
             Publisher       fan-out to live WebSocket subscribers      M9
-  auth/     Issuer          access token minting                       M9
-            Verifier        token validation for middleware            M9
+  auth/     Issuer          HS256 access token minting                 M8
+            Verifier        bearer token validation                    M8
             UserStore       account persistence                        M7
   transport/Server          uniform listener lifecycle                 M6 / M8
   transport/tcp/            persistent line-oriented TCP resolver      M6
+  transport/rest/           HTTP routes and embedded OpenAPI contract  M8
   config/   Loader          environment-only configuration             M3
   observability/Metrics     counters and histograms                    M10
 ```
@@ -82,9 +83,18 @@ PostgreSQL enforces uniqueness for links and accounts. MongoDB indexes append-on
 docker compose up -d --wait postgres mongo
 export LF_TEST_PG_DSN=postgres://postgres:linkforge@localhost:5432/linkforge
 export LF_TEST_MONGO_URI=mongodb://localhost:27017
-go test -race -cover ./... && (cd pkg && go test -race ./...)
+go test -p 1 -race -cover ./... ./pkg/...
 docker compose up -d --build --wait
 ```
+
+The integration tests clear the test tables and click collections. Use disposable databases; the serial package run keeps the store and daemon tests from clearing each other's data.
+
+## HTTP API
+
+The [OpenAPI contract](internal/transport/rest/openapi.yaml) is also served at [localhost:8080/openapi.yaml](http://localhost:8080/openapi.yaml) when the app is running.
+Register at `POST /api/v1/auth/register`, then send the same email and password to `POST /api/v1/auth/login`. Use the returned access token as `Authorization: Bearer <token>` to create and manage links or read statistics. Tokens last 15 minutes.
+
+Following `GET /{code}` is public and returns a 302 redirect. `GET /healthz` checks the process; `GET /readyz` checks both databases.
 
 ## TCP resolver
 
@@ -99,7 +109,7 @@ docker compose exec postgres psql -U postgres -d linkforge -c "INSERT INTO links
 go run ./cmd/linkctl resolve hello1
 ```
 
-`docker compose stop app` sends SIGTERM: the server stops accepting connections and wakes idle readers so their sockets close.
+`docker compose stop app` sends SIGTERM: both listeners stop, then the click pipeline flushes queued events before the databases disconnect.
 
 ## Complexity
 
