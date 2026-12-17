@@ -282,6 +282,31 @@ func TestPipelineReportsQueueDepth(t *testing.T) {
 	hw5Shutdown(t, p)
 }
 
+func TestPipelineReportsTheDrainedQueue(t *testing.T) {
+	st := newHW5Store()
+	m := &hw5Metrics{}
+	p := NewPipeline(st, WithWorkers(1), WithBatchSize(1), WithMetrics(m), WithFlushInterval(5*time.Millisecond))
+	p.Start()
+	defer hw5Shutdown(t, p)
+	for range 3 {
+		p.Submit(hw5Click("a"))
+	}
+	// Workers report the depth after every flush and tick, so the gauge falls to zero once idle.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		m.mu.Lock()
+		last := m.depths[len(m.depths)-1]
+		m.mu.Unlock()
+		if st.total() == 3 && last == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("stored %d, last reported depth %d; want 3 stored and depth 0", st.total(), last)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestPipelineIgnoresInvalidOptions(t *testing.T) {
 	p := NewPipeline(newHW5Store(), WithQueueSize(0), WithWorkers(-1), WithBatchSize(0), WithFlushInterval(0), WithMetrics(nil))
 	for i := 0; i < 100; i++ {

@@ -185,6 +185,8 @@ func (p *Pipeline) runWorker(ctx context.Context) {
 		}
 		p.flush(ctx, batch)
 		batch = nil
+		// Submit reports growth; this reports the drain, so the gauge falls when traffic stops.
+		p.metrics.SetQueueDepth(len(p.queue))
 	}
 }
 
