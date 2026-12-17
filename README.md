@@ -165,15 +165,49 @@ The separate `web` container serves the Alpine.js and Basecoat app at [localhost
 
 ## TCP resolver
 
+The resolver listens on port `7070` and speaks a line protocol over one persistent connection: each request is a line, and each answer is a line.
+
 | Request | Response |
 |---|---|
 | `PING` | `PONG` |
 | `RESOLVE <code>` | `OK <target url>` or `ERR not_found` |
 | `QUIT` | Connection closes without a reply |
 
+It reads the same PostgreSQL links and redirect cache as HTTP, so a link created through the REST API, the web app or Swagger UI resolves here too. An expired link answers `ERR not_found`.
+
+### Resolving with linkctl
+
+`linkctl resolve` sends one `RESOLVE` request and prints the target URL. Build it with `make build`, or put `go run ./cmd/linkctl` in place of `bin/linkctl`:
+
+```console
+$ bin/linkctl resolve my-link
+https://example.com
+$ bin/linkctl resolve no-such-code
+resolver answered: ERR not_found
+$ bin/linkctl resolve -addr 127.0.0.1:7070 my-link    # the default address
+https://example.com
+```
+
+It exits with 0 when the code resolves, 1 when the resolver answers an error or cannot be reached, and 2 on invalid usage. The whole exchange is limited to 5 seconds.
+
+### Talking to the resolver directly
+
+`linkctl` has no command for `PING`; send the protocol by hand with `nc`. Several requests share one connection:
+
+```console
+$ printf 'PING\nRESOLVE my-link\nRESOLVE no-such-code\nQUIT\n' | nc localhost 7070
+PONG
+OK https://example.com
+ERR not_found
+```
+
+Run `nc localhost 7070` alone to type requests interactively.
+
+To resolve a link without signing in, insert one straight into PostgreSQL:
+
 ```bash
 docker compose exec postgres psql -U postgres -d linkforge -c "INSERT INTO links (code, target_url, owner_id) VALUES ('hello1', 'https://go.dev', 'u1')"
-go run ./cmd/linkctl resolve hello1
+bin/linkctl resolve hello1
 ```
 
 `docker compose stop app` sends SIGTERM: the HTTP, TCP and admin listeners stop, then the click pipeline flushes queued events before the databases disconnect.
