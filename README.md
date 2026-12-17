@@ -16,6 +16,7 @@ Each file declares exactly one interface alongside its no-op implementation, so 
 cmd/linkforged/             HTTP API and TCP resolver
 cmd/linkctl/                operator CLI — import, export, config, resolve, version
 Dockerfile                  multi-stage build of the non-root resolver image
+web/                        separate Nginx container for Alpine.js and Swagger UI
 
 pkg/                        reusable libraries — a separate Go module
   shortid/  Codec           base62 encode/decode                       M1
@@ -95,6 +96,12 @@ The [OpenAPI contract](internal/transport/rest/openapi.yaml) is also served at [
 Register at `POST /api/v1/auth/register`, then send the same email and password to `POST /api/v1/auth/login`. Use the returned access token as `Authorization: Bearer <token>` to create and manage links or read statistics. Tokens last 15 minutes.
 
 Following `GET /{code}` is public and returns a 302 redirect. `GET /healthz` checks the process; `GET /readyz` checks both databases.
+
+## Web app
+
+Start the stack with `docker compose up -d --build --wait`. The Go backend (`app`) still exposes REST and public redirects at [localhost:8080](http://localhost:8080/healthz) and the TCP resolver on port `7070`. To start only the backend and its databases, run `docker compose up -d --build --wait app`.
+
+The separate `web` container serves the Alpine.js and Basecoat app at [localhost:3000](http://localhost:3000) and Swagger UI at [localhost:3000/api/docs](http://localhost:3000/api/docs). Nginx proxies API requests, `/ws/live`, `/openapi.yaml`, health checks, and short-link redirects to `app:8080`, so the browser uses a single origin without CORS. The browser libraries are loaded from a CDN.
 
 ## TCP resolver
 
