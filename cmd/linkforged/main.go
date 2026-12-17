@@ -28,6 +28,7 @@ import (
 	"github.com/legalt/rd-linkforge/internal/store/mongodb"
 	"github.com/legalt/rd-linkforge/internal/store/postgres"
 	"github.com/legalt/rd-linkforge/internal/transport"
+	"github.com/legalt/rd-linkforge/internal/transport/admin"
 	"github.com/legalt/rd-linkforge/internal/transport/rest"
 	"github.com/legalt/rd-linkforge/internal/transport/tcp"
 	"github.com/legalt/rd-linkforge/pkg/cache"
@@ -140,6 +141,7 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	servers := []transport.Server{
 		tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger)),
 		rest.NewServer(cfg.HTTPAddr, svc, restOptions...),
+		admin.NewServer(cfg.AdminAddr, admin.WithLogger(logger)),
 	}
 	var startErr error
 	for i, srv := range servers {
