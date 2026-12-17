@@ -25,6 +25,7 @@ pkg/                        reusable libraries — a separate Go module
              CodeGenerator   random-and-counter base62 codes             M4
   cache/    Cache[K,V]      bounded cache contract                     M4
              LRU[K,V]        least-recently-used cache                   M4
+             Sharded[K,V]    LRU split into independently locked shards M10
   trie/     Trie            byte-wise prefix search                    M4
   topk/     TopK            bounded best-N heap                        M4
 
@@ -212,6 +213,18 @@ bin/linkctl resolve hello1
 
 `docker compose stop app` sends SIGTERM: the HTTP, TCP and admin listeners stop, then the click pipeline flushes queued events before the databases disconnect.
 
+## Redirect cache
+
+Redirects and the TCP resolver look links up in a `cache.Sharded` of `LF_CACHE_SIZE` entries that expire five minutes after they were stored. It is split into shards, each an `LRU` with its own mutex, because an LRU read is a write: `Get` moves the entry to the front of the recency list, so a single LRU must take an exclusive lock even for lookups, and every concurrent redirect would queue on it. A read-write mutex would not help for the same reason.
+
+A key is placed by `maphash.Comparable(seed, key) & (shards-1)`:
+
+- **A seeded hash, not a fixed one.** Aliases are chosen by users. With a known hash function such as FNV, someone could pick aliases that all land in one shard, making it hot and evicting other users' links; with a random seed per process they cannot be predicted. Hashing the whole key also spreads aliases that share a prefix, which placing keys by their first character would not.
+- **A power-of-two shard count**, so a mask replaces the modulo. There are `4 × GOMAXPROCS` shards rounded up to a power of two, and never more than the capacity: 128 on an 18-core machine. Since Go 1.25 `GOMAXPROCS` follows the container's CPU limit, so the count adapts in Docker. The startup log reports it as `"msg":"redirect cache"`.
+- **A fixed number of shards for the life of the process.** Keys never move between shards, so consistent or rendezvous hashing, which limit how many keys move when the set of shards changes, would buy nothing.
+
+The capacity is divided between the shards, with the remainder given to the first ones, so the total is exactly `LF_CACHE_SIZE`. Recency and eviction are kept per shard: the cache approximates a global LRU, and with an even hash and hundreds of entries per shard the difference is small. `Len` adds up the shards one at a time. One very popular link still lives in a single shard, so sharding spreads different keys, not the load of a single hot key.
+
 ## Complexity
 
 Here `n` is the number of stored elements, `N` is the TopK heap capacity, `L` is a prefix length, `w` is an inserted word length, and `k` is the number of returned words. Trie bounds assume word lengths are bounded; more precisely, producing results also costs the total number of returned bytes.
@@ -238,16 +251,21 @@ goos: darwin
 goarch: arm64
 pkg: github.com/legalt/rd-linkforge/pkg/cache
 cpu: Apple M5 Pro
-BenchmarkLRUGetHit-18     141239626         8.410 ns/op       0 B/op       0 allocs/op
+BenchmarkLRUGetHit-18             	134508595	         8.962 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLRUGetParallel-18        	13860894	        86.58 ns/op	       0 B/op	       0 allocs/op
+BenchmarkShardedGetParallel-18    	46086782	        26.13 ns/op	       0 B/op	       0 allocs/op
+BenchmarkShardedGetHit-18         	100000000	        11.75 ns/op	       0 B/op	       0 allocs/op
 
 goos: darwin
 goarch: arm64
 pkg: github.com/legalt/rd-linkforge/pkg/trie
 cpu: Apple M5 Pro
-BenchmarkTrieWithPrefix-18       758163      1579 ns/op    6064 B/op     108 allocs/op
+BenchmarkTrieWithPrefix-18    	  588307	      1793 ns/op	    6064 B/op	     108 allocs/op
 ```
 
-The LRU hit performs no allocations; the trie query allocates its result strings and growing result slice while returning the matching words.
+The cache hits perform no allocations; the trie query allocates its result strings and growing result slice while returning the matching words.
+
+The parallel benchmarks read 1,024 preloaded keys from all 18 cores at once. On one LRU every read waits for the same lock; split into shards the same reads take a third of the time. On a single goroutine sharding costs about 3 ns per lookup, the price of hashing the key. At 5,000 redirects per second the single lock is far from saturated, so the load test shows no difference: sharding pays off at higher concurrency.
 
 ## Working on it
 
