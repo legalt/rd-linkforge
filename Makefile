@@ -39,6 +39,17 @@ cover: ## Report test coverage
 bench: ## Run benchmarks
 	cd pkg && go test -run '^$$' -bench . -benchmem ./...
 
+LOAD_URL ?= http://localhost:8080
+LOAD_RATE ?= 5000
+LOAD_DURATION ?= 30s
+LOAD_REPORT ?= $(BIN_DIR)/loadtest-summary.json
+
+.PHONY: loadtest
+loadtest: ## Load-test redirects on the running stack with k6: 5,000 RPS for 30 s
+	@mkdir -p $(dir $(LOAD_REPORT))
+	k6 run -e BASE_URL=$(LOAD_URL) -e RATE=$(LOAD_RATE) -e DURATION=$(LOAD_DURATION) \
+		--summary-export $(LOAD_REPORT) tests/load/redirect.js
+
 # PROFILE is cpu or any named profile: heap, allocs, goroutine, block, mutex.
 PROFILE ?= cpu
 PROFILE_SECONDS ?= 30
