@@ -10,6 +10,156 @@ The HTTP API and TCP resolver share PostgreSQL-backed links and a five-minute re
 
 Each file declares exactly one interface alongside its no-op implementation, so the compile-time contract and its placeholder stay together. Types shared by several interfaces live in the package's `model.go`.
 
+## How it works
+
+### Components
+
+```mermaid
+flowchart LR
+    browser["Browser"]
+    cli["linkctl / nc"]
+    grafana["Grafana"] -- "queries" --> prom["Prometheus"]
+    pprof["go tool pprof"]
+
+    subgraph web["web container"]
+        nginx["Nginx<br/>Alpine.js app, Swagger UI"]
+    end
+
+    subgraph app["linkforged"]
+        rest["REST, redirects, WebSocket<br/>:8080"]
+        tcp["TCP resolver<br/>:7070"]
+        admin["Admin, pprof<br/>:6060"]
+        auth["auth.Service<br/>accounts, JWT"]
+        svc["link.Service"]
+        cache[("Sharded LRU<br/>TTL 5 min")]
+        pipeline["click.Pipeline<br/>queue and workers"]
+        counters["click.Counters<br/>in-memory statistics"]
+        live["click.LivePublisher"]
+    end
+
+    pg[("PostgreSQL<br/>users, links")]
+    mongo[("MongoDB<br/>clicks, 90 days")]
+
+    browser --> nginx --> rest
+    browser -- "direct" --> rest
+    cli --> tcp
+    pprof --> admin
+    prom -- "scrapes /metrics" --> rest
+
+    rest --> auth --> pg
+    rest --> svc
+    tcp --> svc
+    svc --> cache
+    svc -- "cache miss, writes" --> pg
+    rest -- "Submit" --> pipeline
+    pipeline -- "batches" --> mongo
+    pipeline -- "stored batches" --> counters
+    rest -- "reads statistics" --> counters
+    rest -- "accepted clicks" --> live
+    live -- "/ws/live events" --> rest
+```
+
+| Component | Code | What it does | Depends on |
+|---|---|---|---|
+| Web app | `web/` | Serves the UI and Swagger UI; proxies everything else to the backend | REST |
+| REST | `internal/transport/rest` | API, public redirects, WebSocket, `/metrics`, health checks | auth, links, clicks |
+| TCP resolver | `internal/transport/tcp` | Answers `RESOLVE` over a persistent connection | links |
+| Admin | `internal/transport/admin` | Serves pprof profiles on a separate listener | none |
+| Auth | `internal/auth` | Registers accounts, checks passwords, issues and verifies JWTs | PostgreSQL |
+| Links | `internal/link` | Creates, resolves, lists and deletes links | cache, code generator, PostgreSQL |
+| Redirect cache | `pkg/cache` | Keeps resolved links in memory for five minutes | none |
+| Code generator | `pkg/shortid` | Generates short codes for links without an alias | none |
+| Click pipeline | `internal/click` (`Pipeline`) | Queues clicks and stores them in batches | MongoDB, counters |
+| Counters | `internal/click` (`Counters`) | Answers time series and top-N queries from memory | `pkg/topk` |
+| Live publisher | `internal/click` (`LivePublisher`) | Sends accepted clicks to the link owner's WebSockets | none |
+| Metrics | `internal/observability` | Collects HTTP, cache and click metrics for Prometheus | none |
+| linkctl | `cmd/linkctl` | Resolves codes over TCP; imports and exports links in a local JSONL file | TCP resolver for `resolve` only |
+
+### Creating a link
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant R as REST
+    participant A as auth.Service
+    participant S as link.Service
+    participant P as PostgreSQL
+
+    U->>R: POST /api/v1/auth/login
+    R->>A: check email and password
+    A->>P: find user
+    P-->>A: user
+    A-->>R: access token, valid 15 minutes
+    R-->>U: 200 access_token
+
+    U->>R: POST /api/v1/links with Bearer token
+    R->>R: verify token
+    alt token missing or invalid
+        R-->>U: 401 unauthorized
+    else token valid
+        R->>S: Shorten
+        S->>S: validate target, expiry and alias
+        loop up to 3 attempts, only for generated codes
+            S->>P: insert link
+            P-->>S: link, or code already taken
+        end
+        alt created
+            R-->>U: 201 with the link
+        else validation failed
+            R-->>U: 400 validation_failed
+        else alias taken
+            R-->>U: 409 alias_taken
+        end
+    end
+```
+
+### Following a link
+
+The redirect never waits for analytics: a click is queued if there is room and dropped otherwise.
+
+```mermaid
+sequenceDiagram
+    actor V as Visitor
+    participant R as REST
+    participant S as link.Service
+    participant C as Cache
+    participant P as PostgreSQL
+    participant Q as click.Pipeline
+    participant L as LivePublisher
+    participant M as MongoDB
+    participant K as Counters
+
+    V->>R: GET /{code}
+    R->>S: Resolve
+    S->>C: Get
+    opt cache miss
+        S->>P: find link by code
+        P-->>S: link
+        S->>C: Put
+    end
+    alt not found
+        R-->>V: 404 not_found
+    else expired
+        R-->>V: 410 expired
+    else active
+        R->>Q: Submit click, without blocking
+        alt queued
+            R->>L: Publish to the owner's WebSockets
+        else queue full
+            Q->>Q: count a dropped click
+        end
+        R-->>V: 302 to the target
+    end
+
+    Note over Q,K: Workers, in the background
+    Q->>M: insert a batch at 500 clicks or every second
+    alt stored
+        Q->>K: add the batch to the statistics
+    else write failed
+        Q->>Q: count the batch as dropped
+    end
+```
+
 ## Layout
 
 ```
