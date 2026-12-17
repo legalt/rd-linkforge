@@ -33,9 +33,13 @@ services:
       LF_PG_DSN: postgres://postgres:linkforge@postgres:5432/linkforge
       LF_MONGO_URI: mongodb://mongo:27017
       LF_JWT_SECRET: 0123456789abcdef0123456789abcdef
+      # Inside the container loopback is unreachable from the host; the port mapping below
+      # keeps the profiles on the host's loopback instead.
+      LF_ADMIN_ADDR: 0.0.0.0:6060
     ports:
       - "7070:7070"
       - "8080:8080"
+      - "127.0.0.1:6060:6060"
 
   web:
     build: ./web
