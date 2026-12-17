@@ -24,9 +24,11 @@ import (
 	"github.com/legalt/rd-linkforge/internal/click"
 	"github.com/legalt/rd-linkforge/internal/config"
 	"github.com/legalt/rd-linkforge/internal/link"
+	"github.com/legalt/rd-linkforge/internal/observability"
 	"github.com/legalt/rd-linkforge/internal/store/mongodb"
 	"github.com/legalt/rd-linkforge/internal/store/postgres"
 	"github.com/legalt/rd-linkforge/internal/transport"
+	"github.com/legalt/rd-linkforge/internal/transport/admin"
 	"github.com/legalt/rd-linkforge/internal/transport/rest"
 	"github.com/legalt/rd-linkforge/internal/transport/tcp"
 	"github.com/legalt/rd-linkforge/pkg/cache"
@@ -100,12 +102,15 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		fmt.Fprintln(stderr, "connect to mongodb: could not ensure indexes")
 		return 1
 	}
-	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
+	linkCache, err := cache.NewSharded[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
 	if err != nil {
 		fmt.Fprintf(stderr, "create cache: %v\n", err)
 		return 1
 	}
-	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(lru), link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)))
+	logger.Info("redirect cache", "capacity", cfg.CacheSize, "shards", linkCache.Shards())
+	metrics := observability.NewPrometheus()
+	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(linkCache), link.WithMetrics(metrics),
+		link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)))
 	secret := []byte(cfg.JWTSecret)
 	tokens, err := auth.NewTokens(secret, tokenTTL)
 	if err != nil {
@@ -114,17 +119,30 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	}
 	accounts := auth.NewService(postgres.NewUserStore(pool), tokens)
 	counters := click.NewCounters()
-	pipeline := click.NewPipeline(clickStore, click.WithSink(counters))
+	publisher := click.NewLivePublisher()
+	pipeline := click.NewPipeline(clickStore, click.WithSink(counters), click.WithMetrics(metrics))
 	pipeline.Start()
 	key := hmac.New(sha256.New, secret)
 	key.Write([]byte("ip-hash"))
 	ready := func(ctx context.Context) error {
 		return errors.Join(pool.Ping(ctx), client.Ping(ctx, nil))
 	}
+	restOptions := []rest.Option{
+		rest.WithVerifier(tokens),
+		rest.WithAccounts(accounts),
+		rest.WithIngester(pipeline),
+		rest.WithAggregator(counters),
+		rest.WithPublisher(publisher),
+		rest.WithIPHashKey(key.Sum(nil)),
+		rest.WithLogger(logger),
+		rest.WithReadiness(ready),
+		rest.WithMetrics(metrics),
+		rest.WithMetricsHandler(metrics.Handler()),
+	}
 	servers := []transport.Server{
 		tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger)),
-		rest.NewServer(cfg.HTTPAddr, svc, rest.WithVerifier(tokens), rest.WithAccounts(accounts), rest.WithIngester(pipeline),
-			rest.WithAggregator(counters), rest.WithIPHashKey(key.Sum(nil)), rest.WithLogger(logger), rest.WithReadiness(ready)),
+		rest.NewServer(cfg.HTTPAddr, svc, restOptions...),
+		admin.NewServer(cfg.AdminAddr, admin.WithLogger(logger)),
 	}
 	var startErr error
 	for i, srv := range servers {

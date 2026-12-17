@@ -116,11 +116,14 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 		s.respondError(w, err)
 		return
 	}
-	s.ingester.Submit(click.Click{
+	event := click.Click{
 		Code: code, At: s.now().UTC(),
 		Referer: r.Referer(), UserAgent: r.UserAgent(),
-		IPHash: hashIP(s.ipKey, r.RemoteAddr),
-	})
+		IPHash: hashIP(s.ipKey, r.RemoteAddr), OwnerID: l.OwnerID,
+	}
+	if s.ingester.Submit(event) {
+		s.publisher.Publish(event)
+	}
 	w.Header().Set("Cache-Control", "private, max-age=0")
 	http.Redirect(w, r, l.Target, http.StatusFound)
 }

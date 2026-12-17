@@ -2,6 +2,8 @@
 .github
 .env*
 bin
+web
+tests
 *.out
 **/*.jsonl
 **/*.csv

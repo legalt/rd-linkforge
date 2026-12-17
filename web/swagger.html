@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linkforge API</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui.css">
+  <style>
+    html{box-sizing:border-box;overflow-y:scroll}*,*:before,*:after{box-sizing:inherit}body{margin:0;background:#f6f5f0}.top{height:58px;background:#0b0d0c;color:#fff;display:flex;align-items:center;padding:0 28px;font:600 14px ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em}.top b{background:#d9ff43;color:#0b0d0c;padding:7px 8px;margin-right:12px;border-radius:5px}.top a{margin-left:auto;color:#d9ff43;text-decoration:none}.swagger-ui .topbar{display:none}.swagger-ui .info{margin:38px 0 24px}.swagger-ui .info .title{font-family:Inter,ui-sans-serif,sans-serif;font-size:36px}.swagger-ui .scheme-container{box-shadow:none;border:1px solid #deddd7;background:#fff}.swagger-ui .opblock{box-shadow:none;border-radius:8px}
+  </style>
+</head>
+<body>
+  <div class="top"><b>LF</b> LINKFORGE / API CONTRACT <a href="/">Back to app ↗</a></div>
+  <div id="swagger-ui"></div>
+  <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+  <script>
+    window.onload = () => {
+      const ui = SwaggerUIBundle({
+        url: '/openapi.yaml',
+        dom_id: '#swagger-ui',
+        deepLinking: true,
+        displayRequestDuration: true,
+        filter: true,
+        tryItOutEnabled: true,
+        onComplete: () => {
+          const token = localStorage.getItem('linkforge.token')
+          if (token) ui.preauthorizeApiKey('bearer', token)
+        }
+      })
+      window.addEventListener('storage', (event) => {
+        if (event.key === 'linkforge.token' && event.newValue === null) {
+          ui.authActions.logout(['bearer'])
+        }
+      })
+    }
+  </script>
+</body>
+</html>

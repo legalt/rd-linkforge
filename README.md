@@ -16,6 +16,8 @@ Each file declares exactly one interface alongside its no-op implementation, so 
 cmd/linkforged/             HTTP API and TCP resolver
 cmd/linkctl/                operator CLI — import, export, config, resolve, version
 Dockerfile                  multi-stage build of the non-root resolver image
+web/                        separate Nginx container for Alpine.js and Swagger UI
+tests/load/                 k6 redirect load test
 
 pkg/                        reusable libraries — a separate Go module
   shortid/  Codec           base62 encode/decode                       M1
@@ -23,6 +25,7 @@ pkg/                        reusable libraries — a separate Go module
              CodeGenerator   random-and-counter base62 codes             M4
   cache/    Cache[K,V]      bounded cache contract                     M4
              LRU[K,V]        least-recently-used cache                   M4
+             Sharded[K,V]    LRU split into independently locked shards M10
   trie/     Trie            byte-wise prefix search                    M4
   topk/     TopK            bounded best-N heap                        M4
 
@@ -41,8 +44,9 @@ internal/                   application code
   transport/Server          uniform listener lifecycle                 M6 / M8
   transport/tcp/            persistent line-oriented TCP resolver      M6
   transport/rest/           HTTP routes and embedded OpenAPI contract  M8
+  transport/admin/          pprof profiles on a separate listener      M10
   config/   Loader          environment-only configuration             M3
-  observability/Metrics     counters and histograms                    M10
+  observability/Metrics     Prometheus counters and histograms         M10
 ```
 
 The `pkg/` tree is a second module so that reusable libraries stay free of any dependency on application code; `go.work` ties the two together for local development.
@@ -96,7 +100,73 @@ Register at `POST /api/v1/auth/register`, then send the same email and password 
 
 Following `GET /{code}` is public and returns a 302 redirect. `GET /healthz` checks the process; `GET /readyz` checks both databases.
 
+## Metrics
+
+`GET /metrics` serves Prometheus metrics. Requests are labelled by the route pattern that served them, such as `GET /{code}`, never by the raw path, so short codes cannot grow the label set.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `linkforge_http_requests_total{route,code}` | counter | requests by route pattern and status |
+| `linkforge_http_request_duration_seconds{route}` | histogram | latency, with buckets from 0.1 ms to 2.5 s, dense around the 5 ms target |
+| `linkforge_cache_lookups_total{result}` | counter | redirect cache `hit` and `miss` |
+| `linkforge_clicks_dropped_total` | counter | clicks lost to a full queue or a failed store write |
+| `linkforge_click_queue_depth` | gauge | clicks waiting for a worker |
+
+Go runtime (`go_*`) and process (`process_*`) metrics come with them. Redirect p99 from the histogram:
+
+```promql
+histogram_quantile(0.99, sum by (le) (rate(linkforge_http_request_duration_seconds_bucket{route="GET /{code}"}[1m])))
+```
+
+## Redirect load test
+
+With the stack running and [k6](https://k6.io) installed, `make loadtest` sends `GET /{code}` straight to the backend (not through Nginx) at a constant 5,000 requests per second for 30 seconds. Its setup step registers a throwaway account and creates the link it measures, so nothing has to be prepared by hand. The run fails unless the redirect p99 is below 5 ms, more than 99.9% of answers are 302, and k6 dropped no iterations.
+
+```bash
+make loadtest                                  # summary in bin/loadtest-summary.json
+make loadtest LOAD_RATE=10000 LOAD_DURATION=1m
+k6 run -e CODE=my-link tests/load/redirect.js  # measure an existing link instead
+```
+
+A run on an Apple M5 Pro (18 cores) against the Docker Compose stack in OrbStack, k6 on the same host:
+
+| Requests | Rate | Non-302 | Dropped iterations | Median | p95 | p99 | Max |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 150,001 | 5,000/s | 0 | 0 | 0.10 ms | 0.55 ms | 1.42 ms | 12.7 ms |
+
+During the run `/metrics` showed 150,907 cache hits against 28 misses and no dropped clicks. k6 and the service share the machine, so the numbers include the load generator's own CPU use.
+
+## Profiling
+
+The `net/http/pprof` profiles are served under `/debug/pprof/` on `LF_ADMIN_ADDR`, a listener of their own that defaults to `127.0.0.1:6060`, so they never reach the public port. In Docker Compose the app listens on `0.0.0.0:6060` inside its container, and the port is published only on the host's loopback.
+
+`make profile` takes a 30-second CPU profile and opens it in the browser; run it while load runs. `PROFILE` picks another profile and `PROFILE_SECONDS` the CPU sampling time:
+
+```bash
+make profile
+make profile PROFILE=heap
+make profile PROFILE=goroutine PPROF_FLAGS=-top    # print instead of opening the browser
+```
+
+The same profiles straight from the Go toolchain:
+
+```bash
+go tool pprof -http=: 'http://localhost:6060/debug/pprof/profile?seconds=30'   # CPU, while load runs
+go tool pprof -http=: http://localhost:6060/debug/pprof/heap                    # live heap
+curl 'http://localhost:6060/debug/pprof/goroutine?debug=1'                      # goroutine stacks
+```
+
+The admin listener shares the lifecycle of the others: on SIGTERM it waits for a profile in progress until the drain deadline.
+
+## Web app
+
+Start the stack with `docker compose up -d --build --wait`. The Go backend (`app`) still exposes REST and public redirects at [localhost:8080](http://localhost:8080/healthz) and the TCP resolver on port `7070`. To start only the backend and its databases, run `docker compose up -d --build --wait app`.
+
+The separate `web` container serves the Alpine.js and Basecoat app at [localhost:3000](http://localhost:3000) and Swagger UI at [localhost:3000/api/docs](http://localhost:3000/api/docs). Nginx proxies API requests, `/ws/live`, `/openapi.yaml`, health checks, and short-link redirects to `app:8080`, so the browser uses a single origin without CORS. The browser libraries are loaded from a CDN.
+
 ## TCP resolver
+
+The resolver listens on port `7070` and speaks a line protocol over one persistent connection: each request is a line, and each answer is a line.
 
 | Request | Response |
 |---|---|
@@ -104,12 +174,56 @@ Following `GET /{code}` is public and returns a 302 redirect. `GET /healthz` che
 | `RESOLVE <code>` | `OK <target url>` or `ERR not_found` |
 | `QUIT` | Connection closes without a reply |
 
-```bash
-docker compose exec postgres psql -U postgres -d linkforge -c "INSERT INTO links (code, target_url, owner_id) VALUES ('hello1', 'https://go.dev', 'u1')"
-go run ./cmd/linkctl resolve hello1
+It reads the same PostgreSQL links and redirect cache as HTTP, so a link created through the REST API, the web app or Swagger UI resolves here too. An expired link answers `ERR not_found`.
+
+### Resolving with linkctl
+
+`linkctl resolve` sends one `RESOLVE` request and prints the target URL. Build it with `make build`, or put `go run ./cmd/linkctl` in place of `bin/linkctl`:
+
+```console
+$ bin/linkctl resolve my-link
+https://example.com
+$ bin/linkctl resolve no-such-code
+resolver answered: ERR not_found
+$ bin/linkctl resolve -addr 127.0.0.1:7070 my-link    # the default address
+https://example.com
 ```
 
-`docker compose stop app` sends SIGTERM: both listeners stop, then the click pipeline flushes queued events before the databases disconnect.
+It exits with 0 when the code resolves, 1 when the resolver answers an error or cannot be reached, and 2 on invalid usage. The whole exchange is limited to 5 seconds.
+
+### Talking to the resolver directly
+
+`linkctl` has no command for `PING`; send the protocol by hand with `nc`. Several requests share one connection:
+
+```console
+$ printf 'PING\nRESOLVE my-link\nRESOLVE no-such-code\nQUIT\n' | nc localhost 7070
+PONG
+OK https://example.com
+ERR not_found
+```
+
+Run `nc localhost 7070` alone to type requests interactively.
+
+To resolve a link without signing in, insert one straight into PostgreSQL:
+
+```bash
+docker compose exec postgres psql -U postgres -d linkforge -c "INSERT INTO links (code, target_url, owner_id) VALUES ('hello1', 'https://go.dev', 'u1')"
+bin/linkctl resolve hello1
+```
+
+`docker compose stop app` sends SIGTERM: the HTTP, TCP and admin listeners stop, then the click pipeline flushes queued events before the databases disconnect.
+
+## Redirect cache
+
+Redirects and the TCP resolver look links up in a `cache.Sharded` of `LF_CACHE_SIZE` entries that expire five minutes after they were stored. It is split into shards, each an `LRU` with its own mutex, because an LRU read is a write: `Get` moves the entry to the front of the recency list, so a single LRU must take an exclusive lock even for lookups, and every concurrent redirect would queue on it. A read-write mutex would not help for the same reason.
+
+A key is placed by `maphash.Comparable(seed, key) & (shards-1)`:
+
+- **A seeded hash, not a fixed one.** Aliases are chosen by users. With a known hash function such as FNV, someone could pick aliases that all land in one shard, making it hot and evicting other users' links; with a random seed per process they cannot be predicted. Hashing the whole key also spreads aliases that share a prefix, which placing keys by their first character would not.
+- **A power-of-two shard count**, so a mask replaces the modulo. There are `4 × GOMAXPROCS` shards rounded up to a power of two, and never more than the capacity: 128 on an 18-core machine. Since Go 1.25 `GOMAXPROCS` follows the container's CPU limit, so the count adapts in Docker. The startup log reports it as `"msg":"redirect cache"`.
+- **A fixed number of shards for the life of the process.** Keys never move between shards, so consistent or rendezvous hashing, which limit how many keys move when the set of shards changes, would buy nothing.
+
+The capacity is divided between the shards, with the remainder given to the first ones, so the total is exactly `LF_CACHE_SIZE`. Recency and eviction are kept per shard: the cache approximates a global LRU, and with an even hash and hundreds of entries per shard the difference is small. `Len` adds up the shards one at a time. One very popular link still lives in a single shard, so sharding spreads different keys, not the load of a single hot key.
 
 ## Complexity
 
@@ -137,16 +251,21 @@ goos: darwin
 goarch: arm64
 pkg: github.com/legalt/rd-linkforge/pkg/cache
 cpu: Apple M5 Pro
-BenchmarkLRUGetHit-18     141239626         8.410 ns/op       0 B/op       0 allocs/op
+BenchmarkLRUGetHit-18             	134508595	         8.962 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLRUGetParallel-18        	13860894	        86.58 ns/op	       0 B/op	       0 allocs/op
+BenchmarkShardedGetParallel-18    	46086782	        26.13 ns/op	       0 B/op	       0 allocs/op
+BenchmarkShardedGetHit-18         	100000000	        11.75 ns/op	       0 B/op	       0 allocs/op
 
 goos: darwin
 goarch: arm64
 pkg: github.com/legalt/rd-linkforge/pkg/trie
 cpu: Apple M5 Pro
-BenchmarkTrieWithPrefix-18       758163      1579 ns/op    6064 B/op     108 allocs/op
+BenchmarkTrieWithPrefix-18    	  588307	      1793 ns/op	    6064 B/op	     108 allocs/op
 ```
 
-The LRU hit performs no allocations; the trie query allocates its result strings and growing result slice while returning the matching words.
+The cache hits perform no allocations; the trie query allocates its result strings and growing result slice while returning the matching words.
+
+The parallel benchmarks read 1,024 preloaded keys from all 18 cores at once. On one LRU every read waits for the same lock; split into shards the same reads take a third of the time. On a single goroutine sharding costs about 3 ns per lookup, the price of hashing the key. At 5,000 redirects per second the single lock is far from saturated, so the load test shows no difference: sharding pays off at higher concurrency.
 
 ## Working on it
 
@@ -181,10 +300,12 @@ an invalid level or invalid command usage exits with code 2.
 
 ```bash
 make            # vet, lint and test — the same gates CI runs
-make build
+make build      # bin/linkforged and bin/linkctl, stamped with the git version
 make test
 make cover
 make bench
+make loadtest   # load-test redirects on the running stack (see Redirect load test)
+make profile    # profile the running app (see Profiling)
 ```
 
 Requires Go 1.25+. Linting uses [golangci-lint](https://golangci-lint.run) (`brew install golangci-lint`).

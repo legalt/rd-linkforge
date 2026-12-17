@@ -27,11 +27,15 @@ type Server struct {
 	accounts   Accounts
 	ingester   click.Ingester
 	aggregator click.Aggregator
+	publisher  click.Publisher
+	metrics    Metrics
 	ready      func(context.Context) error
 	now        func() time.Time
 	ipKey      []byte
 	logger     *slog.Logger
 	http       *http.Server
+
+	metricsHandler http.Handler
 
 	mu        sync.Mutex
 	addr      string
@@ -45,7 +49,7 @@ var _ transport.Server = (*Server)(nil)
 func NewServer(addr string, links link.Shortener, opts ...Option) *Server {
 	s := &Server{
 		addr: addr, links: links, now: time.Now,
-		ingester: click.NoopIngester{}, aggregator: click.NoopAggregator{},
+		ingester: click.NoopIngester{}, aggregator: click.NoopAggregator{}, publisher: click.NoopPublisher{},
 		logger: slog.New(slog.DiscardHandler),
 	}
 	for _, opt := range opts {

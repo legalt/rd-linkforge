@@ -48,7 +48,10 @@ func (s *ClickStore) Append(ctx context.Context, batch []click.Click) error {
 	}
 	docs := make([]document, len(batch))
 	for i, c := range batch {
-		docs[i] = document(c)
+		docs[i] = document{
+			Code: c.Code, At: c.At, IPHash: c.IPHash,
+			Referer: c.Referer, UserAgent: c.UserAgent, Country: c.Country,
+		}
 	}
 	if _, err := s.clicks.InsertMany(ctx, docs); err != nil {
 		return fmt.Errorf("append clicks: %w", err)
@@ -73,7 +76,10 @@ func (s *ClickStore) Range(ctx context.Context, code string, w click.Window) ([]
 	}
 	clicks := make([]click.Click, len(docs))
 	for i, d := range docs {
-		clicks[i] = click.Click(d)
+		clicks[i] = click.Click{
+			Code: d.Code, At: d.At, IPHash: d.IPHash,
+			Referer: d.Referer, UserAgent: d.UserAgent, Country: d.Country,
+		}
 	}
 	return clicks, nil
 }

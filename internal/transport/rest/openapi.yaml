@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: URL shortener with click statistics.
 servers:
-  - url: http://localhost:8080
+  - url: /
 paths:
   /{code}:
     get:
@@ -218,6 +218,32 @@ paths:
           description: The service and its databases are ready.
         '503':
           description: Something that the service needs does not answer.
+  /metrics:
+    get:
+      summary: Service metrics in the Prometheus text format
+      description: Request counts and latency by route pattern, redirect cache lookups, dropped clicks, click queue depth, and Go runtime and process metrics.
+      responses:
+        '200':
+          description: The current metric values.
+          content:
+            text/plain:
+              schema:
+                type: string
+  /ws/live:
+    get:
+      summary: Stream clicks for the authenticated owner
+      description: Upgrades to a WebSocket. Browser clients pass the access token in the token query parameter. Messages have type, code, at, referer, and country fields.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '101':
+          description: WebSocket connection established.
+        '401':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     bearer:
