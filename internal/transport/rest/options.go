@@ -64,6 +64,15 @@ func WithAggregator(v click.Aggregator) Option {
 	}
 }
 
+// WithPublisher supplies live click events to authenticated WebSocket clients.
+func WithPublisher(v click.Publisher) Option {
+	return func(s *Server) {
+		if v != nil {
+			s.publisher = v
+		}
+	}
+}
+
 // WithIPHashKey sets the HMAC key for client addresses.
 func WithIPHashKey(v []byte) Option {
 	return func(s *Server) {

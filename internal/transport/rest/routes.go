@@ -26,6 +26,8 @@ func (s *Server) routes() http.Handler {
 		w.Header().Set("Content-Type", "application/yaml")
 		_, _ = w.Write(openAPI)
 	})
+	mux.HandleFunc("GET /ws/live", s.live)
+
 	if s.accounts != nil {
 		mux.HandleFunc("POST /api/v1/auth/register", s.register)
 		mux.HandleFunc("POST /api/v1/auth/login", s.login)

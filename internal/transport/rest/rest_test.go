@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/legalt/rd-linkforge/internal/auth"
 	"github.com/legalt/rd-linkforge/internal/click"
 	"github.com/legalt/rd-linkforge/internal/link"
@@ -551,6 +552,34 @@ func TestDocumentUnknownRoutesAndHiddenErrors(t *testing.T) {
 	broken.wantError(t, 500, "internal")
 	if strings.Contains(broken.body, "password") {
 		t.Errorf("the text of an internal error reached the client: %s", broken.body)
+	}
+}
+
+func TestLiveWebSocket(t *testing.T) {
+	publisher := click.NewLivePublisher()
+	e := newEnv(t, WithPublisher(publisher))
+	e.create("u1", `{"target":"https://example.com"}`)
+	wsURL := "ws" + strings.TrimPrefix(e.api.URL, "http") + "/ws/live"
+
+	_, response, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthorized WebSocket = response %v, error %v", response, err)
+	}
+	_ = response.Body.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL+"?token=tok-u1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	e.do("GET", "/000001", "", "")
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	var event liveEvent
+	if err := conn.ReadJSON(&event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Type != "click" || event.Code != "000001" || !event.At.Equal(epoch) {
+		t.Errorf("live event = %+v", event)
 	}
 }
 
