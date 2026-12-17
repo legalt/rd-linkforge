@@ -17,6 +17,7 @@ cmd/linkforged/             HTTP API and TCP resolver
 cmd/linkctl/                operator CLI — import, export, config, resolve, version
 Dockerfile                  multi-stage build of the non-root resolver image
 web/                        separate Nginx container for Alpine.js and Swagger UI
+tests/load/                 k6 redirect load test
 
 pkg/                        reusable libraries — a separate Go module
   shortid/  Codec           base62 encode/decode                       M1
@@ -115,6 +116,24 @@ Go runtime (`go_*`) and process (`process_*`) metrics come with them. Redirect p
 ```promql
 histogram_quantile(0.99, sum by (le) (rate(linkforge_http_request_duration_seconds_bucket{route="GET /{code}"}[1m])))
 ```
+
+## Redirect load test
+
+With the stack running and [k6](https://k6.io) installed, `make loadtest` sends `GET /{code}` straight to the backend (not through Nginx) at a constant 5,000 requests per second for 30 seconds. Its setup step registers a throwaway account and creates the link it measures, so nothing has to be prepared by hand. The run fails unless the redirect p99 is below 5 ms, more than 99.9% of answers are 302, and k6 dropped no iterations.
+
+```bash
+make loadtest                                  # summary in bin/loadtest-summary.json
+make loadtest LOAD_RATE=10000 LOAD_DURATION=1m
+k6 run -e CODE=my-link tests/load/redirect.js  # measure an existing link instead
+```
+
+A run on an Apple M5 Pro (18 cores) against the Docker Compose stack in OrbStack, k6 on the same host:
+
+| Requests | Rate | Non-302 | Dropped iterations | Median | p95 | p99 | Max |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 150,001 | 5,000/s | 0 | 0 | 0.10 ms | 0.55 ms | 1.42 ms | 12.7 ms |
+
+During the run `/metrics` showed 150,907 cache hits against 28 misses and no dropped clicks. k6 and the service share the machine, so the numbers include the load generator's own CPU use.
 
 ## Profiling
 
@@ -233,6 +252,7 @@ make build
 make test
 make cover
 make bench
+make loadtest   # load-test redirects on the running stack (see Redirect load test)
 make profile    # profile the running app (see Profiling)
 ```
 
