@@ -39,6 +39,17 @@ cover: ## Report test coverage
 bench: ## Run benchmarks
 	cd pkg && go test -run '^$$' -bench . -benchmem ./...
 
+# PROFILE is cpu or any named profile: heap, allocs, goroutine, block, mutex.
+PROFILE ?= cpu
+PROFILE_SECONDS ?= 30
+PPROF_ADDR ?= localhost:6060
+PPROF_FLAGS ?= -http=:
+profile_path = $(if $(filter cpu,$(PROFILE)),profile?seconds=$(PROFILE_SECONDS),$(PROFILE))
+
+.PHONY: profile
+profile: ## Profile the running app: make profile [PROFILE=heap] [PROFILE_SECONDS=30]
+	go tool pprof $(PPROF_FLAGS) 'http://$(PPROF_ADDR)/debug/pprof/$(profile_path)'
+
 .PHONY: vet
 vet: ## Run go vet
 	go vet ./...
