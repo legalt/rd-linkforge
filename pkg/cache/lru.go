@@ -16,8 +16,9 @@ type entry[K comparable, V any] struct {
 }
 
 type options struct {
-	ttl time.Duration
-	now func() time.Time
+	ttl    time.Duration
+	now    func() time.Time
+	shards int // Sharded only
 }
 
 // Option configures an LRU at construction.
