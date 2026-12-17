@@ -102,13 +102,14 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		fmt.Fprintln(stderr, "connect to mongodb: could not ensure indexes")
 		return 1
 	}
-	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
+	linkCache, err := cache.NewSharded[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
 	if err != nil {
 		fmt.Fprintf(stderr, "create cache: %v\n", err)
 		return 1
 	}
+	logger.Info("redirect cache", "capacity", cfg.CacheSize, "shards", linkCache.Shards())
 	metrics := observability.NewPrometheus()
-	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(lru), link.WithMetrics(metrics),
+	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(linkCache), link.WithMetrics(metrics),
 		link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)))
 	secret := []byte(cfg.JWTSecret)
 	tokens, err := auth.NewTokens(secret, tokenTTL)
