@@ -43,7 +43,7 @@ internal/                   application code
   transport/tcp/            persistent line-oriented TCP resolver      M6
   transport/rest/           HTTP routes and embedded OpenAPI contract  M8
   config/   Loader          environment-only configuration             M3
-  observability/Metrics     counters and histograms                    M10
+  observability/Metrics     Prometheus counters and histograms         M10
 ```
 
 The `pkg/` tree is a second module so that reusable libraries stay free of any dependency on application code; `go.work` ties the two together for local development.
@@ -96,6 +96,24 @@ The [OpenAPI contract](internal/transport/rest/openapi.yaml) is also served at [
 Register at `POST /api/v1/auth/register`, then send the same email and password to `POST /api/v1/auth/login`. Use the returned access token as `Authorization: Bearer <token>` to create and manage links or read statistics. Tokens last 15 minutes.
 
 Following `GET /{code}` is public and returns a 302 redirect. `GET /healthz` checks the process; `GET /readyz` checks both databases.
+
+## Metrics
+
+`GET /metrics` serves Prometheus metrics. Requests are labelled by the route pattern that served them, such as `GET /{code}`, never by the raw path, so short codes cannot grow the label set.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `linkforge_http_requests_total{route,code}` | counter | requests by route pattern and status |
+| `linkforge_http_request_duration_seconds{route}` | histogram | latency, with buckets from 0.1 ms to 2.5 s, dense around the 5 ms target |
+| `linkforge_cache_lookups_total{result}` | counter | redirect cache `hit` and `miss` |
+| `linkforge_clicks_dropped_total` | counter | clicks lost to a full queue or a failed store write |
+| `linkforge_click_queue_depth` | gauge | clicks waiting for a worker |
+
+Go runtime (`go_*`) and process (`process_*`) metrics come with them. Redirect p99 from the histogram:
+
+```promql
+histogram_quantile(0.99, sum by (le) (rate(linkforge_http_request_duration_seconds_bucket{route="GET /{code}"}[1m])))
+```
 
 ## Web app
 
