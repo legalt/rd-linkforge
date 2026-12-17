@@ -20,6 +20,7 @@ type Service struct {
 	store     Store
 	cache     Cache
 	generator CodeGenerator
+	metrics   Metrics
 	now       func() time.Time
 	nextID    uint64
 }
@@ -52,6 +53,24 @@ func WithCache(c Cache) Option {
 	}
 }
 
+// Metrics observes redirect cache lookups.
+type Metrics interface {
+	ObserveCacheLookup(hit bool)
+}
+
+type noopMetrics struct{}
+
+func (noopMetrics) ObserveCacheLookup(bool) {}
+
+// WithMetrics reports every cache lookup Resolve makes. A nil Metrics is ignored.
+func WithMetrics(m Metrics) Option {
+	return func(s *Service) {
+		if m != nil {
+			s.metrics = m
+		}
+	}
+}
+
 func WithClock(now func() time.Time) Option {
 	return func(s *Service) {
 		s.now = now
@@ -69,9 +88,10 @@ func WithFirstID(id uint64) Option {
 
 func NewService(store Store, opts ...Option) *Service {
 	s := &Service{
-		store:  store,
-		now:    time.Now,
-		nextID: 1,
+		store:   store,
+		metrics: noopMetrics{},
+		now:     time.Now,
+		nextID:  1,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -145,6 +165,7 @@ func (s *Service) Resolve(ctx context.Context, code string) (Link, error) {
 	l, ok := Link{}, false
 	if s.cache != nil {
 		l, ok = s.cache.Get(code)
+		s.metrics.ObserveCacheLookup(ok)
 	}
 	if !ok {
 		var err error

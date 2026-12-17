@@ -135,3 +135,36 @@ func TestServiceDeleteLeavesCacheOnFailure(t *testing.T) {
 		})
 	}
 }
+
+type lookupSpy struct{ hits, misses int }
+
+func (m *lookupSpy) ObserveCacheLookup(hit bool) {
+	if hit {
+		m.hits++
+		return
+	}
+	m.misses++
+}
+
+func TestServiceReportsCacheLookups(t *testing.T) {
+	store := &cacheStore{link: Link{ID: 1, Code: "code", OwnerID: "owner"}}
+	metrics := &lookupSpy{}
+	service := NewService(store, WithCache(newCacheSpy()), WithMetrics(metrics), WithMetrics(nil))
+
+	for range 3 {
+		if _, err := service.Resolve(context.Background(), "code"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if metrics.misses != 1 || metrics.hits != 2 {
+		t.Errorf("misses %d, hits %d; want 1 and 2", metrics.misses, metrics.hits)
+	}
+
+	uncached := &lookupSpy{}
+	if _, err := NewService(store, WithMetrics(uncached)).Resolve(context.Background(), "code"); err != nil {
+		t.Fatal(err)
+	}
+	if uncached.misses+uncached.hits != 0 {
+		t.Errorf("a service without a cache reported %+v", uncached)
+	}
+}
