@@ -47,3 +47,42 @@ services:
       - app
     ports:
       - "3000:80"
+
+  # Prometheus has no login and Grafana lets anyone view, so both are published only on the host's loopback.
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    depends_on:
+      - prometheus
+    environment:
+      # Viewing needs no login; the admin account is for exploring and editing.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_SECURITY_ADMIN_PASSWORD: linkforge
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/linkforge.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3001:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  prometheus-data:

@@ -18,6 +18,7 @@ cmd/linkctl/                operator CLI — import, export, config, resolve, ve
 Dockerfile                  multi-stage build of the non-root resolver image
 web/                        separate Nginx container for Alpine.js and Swagger UI
 tests/load/                 k6 redirect load test
+monitoring/                 Prometheus scrape config, Grafana data source and dashboard
 
 pkg/                        reusable libraries — a separate Go module
   shortid/  Codec           base62 encode/decode                       M1
@@ -117,6 +118,19 @@ Go runtime (`go_*`) and process (`process_*`) metrics come with them. Redirect p
 ```promql
 histogram_quantile(0.99, sum by (le) (rate(linkforge_http_request_duration_seconds_bucket{route="GET /{code}"}[1m])))
 ```
+
+### Prometheus and Grafana
+
+Both start with the rest of the Compose stack and are published only on the host's loopback. To add them to a stack that is already running:
+
+```bash
+docker compose up -d --wait prometheus grafana
+```
+
+- Grafana at [localhost:3001](http://localhost:3001) opens on the Linkforge dashboard without a login: redirect latency against the 5 ms target, request rate and status codes, a per-route table, the cache, the click pipeline and the Go runtime. Sign in as `admin` / `linkforge` to explore or edit.
+- Prometheus at [localhost:9090](http://localhost:9090) scrapes `app:8080/metrics` every 5 seconds. Its history is in the `prometheus-data` volume, which survives `docker compose down` but not `down -v`.
+
+The dashboard is provisioned from [linkforge.json](monitoring/grafana/dashboards/linkforge.json), so the UI cannot save over it. To change it, edit a panel, export the dashboard as JSON and replace the file; Grafana picks it up within seconds. `make loadtest` gives it something to show.
 
 ## Redirect load test
 

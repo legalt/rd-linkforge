@@ -3,6 +3,7 @@
 .env*
 bin
 web
+monitoring
 tests
 *.out
 **/*.jsonl
