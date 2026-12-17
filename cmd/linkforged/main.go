@@ -114,6 +114,7 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	}
 	accounts := auth.NewService(postgres.NewUserStore(pool), tokens)
 	counters := click.NewCounters()
+	publisher := click.NewLivePublisher()
 	pipeline := click.NewPipeline(clickStore, click.WithSink(counters))
 	pipeline.Start()
 	key := hmac.New(sha256.New, secret)
@@ -121,10 +122,19 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	ready := func(ctx context.Context) error {
 		return errors.Join(pool.Ping(ctx), client.Ping(ctx, nil))
 	}
+	restOptions := []rest.Option{
+		rest.WithVerifier(tokens),
+		rest.WithAccounts(accounts),
+		rest.WithIngester(pipeline),
+		rest.WithAggregator(counters),
+		rest.WithPublisher(publisher),
+		rest.WithIPHashKey(key.Sum(nil)),
+		rest.WithLogger(logger),
+		rest.WithReadiness(ready),
+	}
 	servers := []transport.Server{
 		tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger)),
-		rest.NewServer(cfg.HTTPAddr, svc, rest.WithVerifier(tokens), rest.WithAccounts(accounts), rest.WithIngester(pipeline),
-			rest.WithAggregator(counters), rest.WithIPHashKey(key.Sum(nil)), rest.WithLogger(logger), rest.WithReadiness(ready)),
+		rest.NewServer(cfg.HTTPAddr, svc, restOptions...),
 	}
 	var startErr error
 	for i, srv := range servers {
