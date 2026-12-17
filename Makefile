@@ -11,6 +11,16 @@ build: ## Compile all packages and write bin/linkforged
 	cd pkg && go build ./...
 	go build -o $(BIN_DIR)/linkforged ./cmd/linkforged
 
+.PHONY: up down build-images
+up: ## Build images and start the Docker Compose stack
+	docker compose up -d --build --wait
+
+down: ## Stop and remove Docker Compose containers and networks
+	docker compose down
+
+build-images: ## Build Docker Compose images without starting containers
+	docker compose build
+
 .PHONY: clean
 clean:
 	rm -rf $(BIN_DIR)
@@ -47,4 +57,4 @@ tidy: ## Tidy every module in the workspace
 
 .PHONY: help
 help: ## List targets
-	@grep -hE '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-8s %s\n", $$1, $$2}'
+	@grep -hE '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk -F':.*?## ' '{printf "  %-12s %s\n", $$1, $$2}'
