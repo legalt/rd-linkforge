@@ -24,6 +24,7 @@ import (
 	"github.com/legalt/rd-linkforge/internal/click"
 	"github.com/legalt/rd-linkforge/internal/config"
 	"github.com/legalt/rd-linkforge/internal/link"
+	"github.com/legalt/rd-linkforge/internal/observability"
 	"github.com/legalt/rd-linkforge/internal/store/mongodb"
 	"github.com/legalt/rd-linkforge/internal/store/postgres"
 	"github.com/legalt/rd-linkforge/internal/transport"
@@ -105,7 +106,9 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		fmt.Fprintf(stderr, "create cache: %v\n", err)
 		return 1
 	}
-	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(lru), link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)))
+	metrics := observability.NewPrometheus()
+	svc := link.NewService(postgres.NewLinkStore(pool), link.WithCache(lru), link.WithMetrics(metrics),
+		link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)))
 	secret := []byte(cfg.JWTSecret)
 	tokens, err := auth.NewTokens(secret, tokenTTL)
 	if err != nil {
@@ -115,7 +118,7 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	accounts := auth.NewService(postgres.NewUserStore(pool), tokens)
 	counters := click.NewCounters()
 	publisher := click.NewLivePublisher()
-	pipeline := click.NewPipeline(clickStore, click.WithSink(counters))
+	pipeline := click.NewPipeline(clickStore, click.WithSink(counters), click.WithMetrics(metrics))
 	pipeline.Start()
 	key := hmac.New(sha256.New, secret)
 	key.Write([]byte("ip-hash"))
@@ -131,6 +134,8 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		rest.WithIPHashKey(key.Sum(nil)),
 		rest.WithLogger(logger),
 		rest.WithReadiness(ready),
+		rest.WithMetrics(metrics),
+		rest.WithMetricsHandler(metrics.Handler()),
 	}
 	servers := []transport.Server{
 		tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger)),
