@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: URL shortener with click statistics.
 servers:
-  - url: http://localhost:8080
+  - url: /
 paths:
   /{code}:
     get:

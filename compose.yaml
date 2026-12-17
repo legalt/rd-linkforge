@@ -36,3 +36,10 @@ services:
     ports:
       - "7070:7070"
       - "8080:8080"
+
+  web:
+    build: ./web
+    depends_on:
+      - app
+    ports:
+      - "3000:80"

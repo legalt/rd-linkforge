@@ -555,6 +555,13 @@ func TestDocumentUnknownRoutesAndHiddenErrors(t *testing.T) {
 	}
 }
 
+func TestWebPagesAreNotServedByBackend(t *testing.T) {
+	e := newEnv(t)
+	for _, path := range []string{"/", "/api/docs", "/assets/app.js", "/assets/styles.css"} {
+		e.do("GET", path, "", "").wantError(t, http.StatusNotFound, "not_found")
+	}
+}
+
 func TestLiveWebSocket(t *testing.T) {
 	publisher := click.NewLivePublisher()
 	e := newEnv(t, WithPublisher(publisher))

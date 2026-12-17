@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0d0c">
+  <meta name="description" content="Linkforge URL shortener control room">
+  <title>Linkforge</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/basecoat-css@1.4.6/dist/basecoat.cdn.min.css">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script defer src="/assets/app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+</head>
+<body x-data="linkforgeApp()" :class="{'is-auth': token}">
+  <div class="noise" aria-hidden="true"></div>
+
+  <main class="auth-shell" x-show="!token" x-cloak>
+    <section class="auth-story">
+      <a class="brand brand-light" href="/" aria-label="Linkforge home">
+        <span class="brand-mark">LF</span>
+        <span>linkforge</span>
+      </a>
+      <div class="story-copy">
+        <p class="eyebrow">SHORT LINKS / LIVE SIGNAL</p>
+        <h1>Make every click<br><em>observable.</em></h1>
+        <p class="story-lead">Create compact links, watch traffic arrive in real time, and understand what earns attention.</p>
+      </div>
+      <div class="signal-card" aria-hidden="true">
+        <div class="signal-head"><span>traffic preview</span><span class="status-dot"></span></div>
+        <div class="signal-bars">
+          <i style="--h:22%"></i><i style="--h:38%"></i><i style="--h:28%"></i><i style="--h:64%"></i>
+          <i style="--h:47%"></i><i style="--h:82%"></i><i style="--h:56%"></i><i style="--h:94%"></i>
+          <i style="--h:72%"></i><i style="--h:100%"></i><i style="--h:68%"></i><i style="--h:88%"></i>
+        </div>
+      </div>
+    </section>
+
+    <section class="auth-panel">
+      <div class="auth-card">
+        <div class="auth-tabs" role="tablist" aria-label="Account action">
+          <button :class="{'active': authMode === 'login'}" @click="authMode = 'login'; authError = ''" role="tab">Sign in</button>
+          <button :class="{'active': authMode === 'register'}" @click="authMode = 'register'; authError = ''" role="tab">Create account</button>
+        </div>
+        <div class="auth-heading">
+          <p class="kicker" x-text="authMode === 'login' ? 'WELCOME BACK' : 'START FOR FREE'"></p>
+          <h2 x-text="authMode === 'login' ? 'Enter the control room' : 'Create your workspace'"></h2>
+          <p x-text="authMode === 'login' ? 'Use your Linkforge credentials to continue.' : 'One account, all your links and click data.'"></p>
+        </div>
+        <form @submit.prevent="submitAuth" novalidate>
+          <label class="field">
+            <span>Email</span>
+            <input type="email" x-model.trim="credentials.email" autocomplete="email" placeholder="you@company.com" required>
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input type="password" x-model="credentials.password" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" placeholder="8–72 characters" minlength="8" maxlength="72" required>
+          </label>
+          <div class="inline-alert danger" x-show="authError" x-cloak>
+            <span class="alert-icon">!</span><span x-text="authError"></span>
+          </div>
+          <button class="button primary full" type="submit" :disabled="authBusy">
+            <span x-show="!authBusy" x-text="authMode === 'login' ? 'Sign in' : 'Create account'"></span>
+            <span x-show="authBusy" class="spinner" aria-label="Loading"></span>
+          </button>
+        </form>
+        <p class="auth-note">By continuing, you agree to keep your links useful, lawful, and kind.</p>
+      </div>
+      <a class="api-link" href="/api/docs" target="_blank">Explore the API <span>↗</span></a>
+    </section>
+  </main>
+
+  <div class="app-shell" x-show="token" x-cloak>
+    <aside class="sidebar">
+      <a class="brand" href="#live" @click.prevent="selectTab('live')">
+        <span class="brand-mark">LF</span><span>linkforge</span>
+      </a>
+      <div class="sidebar-bottom">
+        <div class="service-state">
+          <span :class="health === 'ok' ? 'status-dot' : 'status-dot muted'"></span>
+          <div><strong x-text="health === 'ok' ? 'Service healthy' : 'Checking service'"></strong><small>REST / TCP / WS</small></div>
+        </div>
+        <div class="account-chip">
+          <span class="avatar" x-text="initials"></span>
+          <span><strong x-text="userLabel"></strong><small>Signed in</small></span>
+        </div>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <header class="topbar">
+        <div>
+          <p class="breadcrumb">WORKSPACE <span>/</span> <b>OVERVIEW</b></p>
+          <div class="dashboard-title">
+            <h1>Overview</h1>
+            <span :class="'socket-state dashboard-stream ' + liveStatus" role="status" title="WebSocket stream"><i></i><b x-text="liveStatusLabel"></b></span>
+          </div>
+        </div>
+        <div class="top-actions">
+          <a class="button ghost" href="/api/docs" target="_blank">API docs ↗</a>
+          <button class="button primary compact" type="button" @click="selectTab('links'); $nextTick(() => document.getElementById('target').focus())">+ New link</button>
+          <button class="button outline compact" type="button" @click="logout">Sign out</button>
+        </div>
+      </header>
+
+      <main class="content dashboard">
+        <div class="dashboard-tabs" role="tablist" aria-label="Dashboard sections" @keydown="handleTabKey($event)">
+          <template x-for="tab in tabs" :key="tab.id">
+            <button type="button" role="tab" :id="'tab-' + tab.id" :aria-controls="'panel-' + tab.id" :aria-selected="activeTab === tab.id" :tabindex="activeTab === tab.id ? 0 : -1" @click="selectTab(tab.id)" x-text="tab.label"></button>
+          </template>
+        </div>
+        <section id="panel-links" role="tabpanel" aria-labelledby="tab-links" tabindex="0" x-show="activeTab === 'links'">
+          <div class="create-panel">
+            <div class="section-copy">
+              <p class="kicker">FORGE A LINK</p>
+              <h2>Turn a long route into<br>a sharp signal.</h2>
+              <p>Leave the alias blank for a generated six-character code, or claim your own memorable path.</p>
+            </div>
+            <form class="create-form" @submit.prevent="createLink" novalidate>
+              <label class="field field-dark wide">
+                <span>Destination URL</span>
+                <input id="target" type="url" x-model.trim="create.target" placeholder="https://example.com/an-unnecessarily-long-path" required>
+              </label>
+              <div class="field-row">
+                <label class="field field-dark alias-field">
+                  <span>Custom alias <small>optional</small></span>
+                  <div class="input-prefix"><i x-text="location.host + '/'"></i><input type="text" x-model.trim="create.alias" placeholder="campaign" minlength="3" maxlength="32" pattern="[A-Za-z0-9_-]+"></div>
+                </label>
+                <label class="field field-dark">
+                  <span>Expires <small>optional</small></span>
+                  <input type="datetime-local" x-model="create.expiresAt">
+                </label>
+              </div>
+              <div class="inline-alert" :class="createErrorCode === 'alias_taken' ? 'warning' : 'danger'" x-show="createError" x-cloak>
+                <span class="alert-icon" x-text="createErrorCode === 'alias_taken' ? '×' : '!' "></span>
+                <span><strong x-text="humanErrorCode(createErrorCode)"></strong><small x-text="createError"></small></span>
+              </div>
+              <button class="button lime" type="submit" :disabled="createBusy">
+                <span x-show="!createBusy">Create short link <b>↗</b></span><span x-show="createBusy" class="spinner dark"></span>
+              </button>
+            </form>
+          </div>
+
+          <div class="metric-strip">
+            <article><span>Total links</span><strong x-text="links.length"></strong><small>loaded in this page</small></article>
+            <article><span>Active now</span><strong x-text="activeLinks"></strong><small>not expired</small></article>
+            <article><span>Top clicks</span><strong x-text="topItems[0]?.clicks ?? 0"></strong><small x-text="topItems[0] ? '/' + topItems[0].code : 'no traffic yet'"></small></article>
+          </div>
+
+        </section>
+
+        <section id="panel-live" class="live-layout dashboard-live" role="tabpanel" aria-labelledby="tab-live" tabindex="0" x-show="activeTab === 'live'">
+          <div class="live-hero">
+            <div><p class="kicker">WEBSOCKET /WS/LIVE</p><h2 id="live-heading">Your links &amp; <em>live traffic</em></h2><p>Send a click to see it in the feed without leaving the dashboard.</p></div>
+          </div>
+          <div class="live-grid">
+            <section class="event-console" aria-labelledby="live-links-heading">
+              <div class="console-head"><h3 id="live-links-heading">YOUR SHORT LINKS</h3><button class="button outline-light" type="button" @click="loadLinks(true)" :disabled="linksBusy">Refresh links</button></div>
+              <p class="live-links-empty" x-show="linksBusy && !links.length">Loading links...</p>
+              <p class="live-links-empty" x-show="!linksBusy && !links.length">No links yet. <a href="#links" @click.prevent="selectTab('links')">Create a link</a> to get started.</p>
+              <ul class="live-links-list" x-show="links.length">
+                <template x-for="item in links" :key="item.code">
+                  <li>
+                    <div class="live-link-label"><a :href="shortURL(item)" target="_blank" rel="noopener" x-text="'/' + item.code"></a><small :title="item.target" x-text="item.target"></small></div>
+                    <span class="live-click-count" x-text="(liveClicks[item.code] ?? 0) + ' clicks this session'"></span>
+                    <div class="dashboard-link-actions">
+                      <span class="badge expired" x-show="isExpired(item)">Expired</span>
+                      <button class="button lime" type="button" x-show="!isExpired(item)" :disabled="liveStatus !== 'live'" :aria-label="'Send click to /' + item.code" @click="sendLiveClick(item)">Send click</button>
+                      <a class="button outline-light" x-show="!isExpired(item)" :href="shortURL(item)" target="_blank" rel="noopener" :aria-label="'Open link /' + item.code + ' in a new tab'">Open link</a>
+                      <button class="button outline-light" type="button" @click="copyShort(item, true)">Copy</button>
+                      <button class="button outline-light" type="button" x-show="!isExpired(item)" @click="selectTab('analytics'); openStats(item.code)">Stats</button>
+                      <button class="button outline-light" type="button" @click="deleteLink(item.code)">Delete</button>
+                    </div>
+                  </li>
+                </template>
+              </ul>
+              <div class="live-links-footer" x-show="nextCursor"><button class="button outline-light" type="button" :disabled="linksBusy" @click="loadMore">Load more links</button></div>
+            </section>
+            <section class="event-console" aria-labelledby="live-feed-heading">
+              <div class="console-head"><h3 id="live-feed-heading">EVENT FEED</h3><span><i x-text="liveEvents.length"></i> buffered</span></div>
+              <div class="console-empty" x-show="!liveEvents.length"><span class="pulse-ring"></span><h3 x-text="liveStatus === 'live' ? 'Listening for traffic' : 'Waiting for connection'"></h3><p x-text="liveStatus === 'live' ? 'Use Send click to see your first event here.' : 'The stream connects automatically.'"></p></div>
+              <div class="events" x-show="liveEvents.length">
+                <template x-for="event in liveEvents" :key="event.id">
+                  <article><time :datetime="event.at" x-text="formatTime(event.at)"></time><span class="event-type">CLICK</span><a :href="shortURL(event)" target="_blank" rel="noopener" x-text="'/' + event.code"></a><small x-text="event.referer || 'direct traffic'"></small></article>
+                </template>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="panel-analytics" role="tabpanel" aria-labelledby="tab-analytics" tabindex="0" x-show="activeTab === 'analytics'">
+          <div class="analytics-grid">
+            <article class="chart-panel span-two">
+              <div class="panel-head chart-heading">
+                <div><p class="kicker">CLICK VELOCITY</p><h2>Traffic over time</h2></div>
+                <div class="filter-group">
+                  <select aria-label="Link" x-model="statsCode" @change="loadSeries"><option value="" disabled>Select a link</option><template x-for="item in links.filter((item) => !isExpired(item))" :key="item.code"><option :value="item.code" x-text="'/' + item.code"></option></template></select>
+                  <select aria-label="Granularity" x-model="granularity" @change="loadSeries"><option value="hour">Hourly</option><option value="day">Daily</option></select>
+                  <button class="button outline" type="button" @click="refreshStats">Refresh</button>
+                </div>
+              </div>
+              <div class="chart" x-show="series.length">
+                <template x-for="bucket in series" :key="bucket.start">
+                  <div class="chart-column"><span :style="'height:' + chartHeight(bucket.clicks) + '%'" :title="bucket.clicks + ' clicks'"><i x-text="bucket.clicks"></i></span><small x-text="bucketLabel(bucket.start)"></small></div>
+                </template>
+              </div>
+              <div class="empty-chart" x-show="!series.length"><span>⌁</span><p>No clicks in this window. Open a short link to generate traffic.</p></div>
+            </article>
+            <article class="top-panel">
+              <div class="panel-head"><div><p class="kicker">LEADERBOARD</p><h2>Top links</h2></div><select x-model.number="topN" @change="loadTop"><option :value="5">Top 5</option><option :value="10">Top 10</option><option :value="25">Top 25</option></select></div>
+              <ol class="top-list">
+                <template x-for="(item, index) in topItems" :key="item.code">
+                  <li><b x-text="String(index + 1).padStart(2, '0')"></b><div><a :href="'/' + item.code" target="_blank" x-text="'/' + item.code"></a><span><i :style="'width:' + topWidth(item.clicks) + '%' "></i></span></div><strong x-text="item.clicks"></strong></li>
+                </template>
+              </ol>
+              <div class="empty-mini" x-show="!topItems.length">No ranked links yet.</div>
+            </article>
+          </div>
+        </section>
+
+        <section id="panel-operations" role="tabpanel" aria-labelledby="tab-operations" tabindex="0" x-show="activeTab === 'operations'">
+          <div class="ops-intro"><p class="kicker">BUILD / TEST / OBSERVE</p><h2>One service. Four ways in.</h2><p>Use the REST explorer, CLI import, TCP resolver, and operational endpoints against the same shortener domain.</p></div>
+          <div class="ops-grid">
+            <a class="ops-card swagger" href="/api/docs" target="_blank"><span class="ops-number">01</span><div><small>INTERACTIVE CONTRACT</small><h3>Swagger UI</h3><p>Authorize with your JWT, create links, and inspect every REST response.</p></div><b>Open ↗</b></a>
+            <article class="ops-card"><span class="ops-number">02</span><div><small>FILE IMPORT</small><h3>linkctl</h3><pre><code>go run ./cmd/linkctl import \
+  -in targets.txt \
+  -db links.jsonl</code></pre></div><button @click="copyText('go run ./cmd/linkctl import -in targets.txt -db links.jsonl')">Copy</button></article>
+            <article class="ops-card"><span class="ops-number">03</span><div><small>TCP :7070</small><h3>Resolver protocol</h3><pre><code>printf 'PING\nRESOLVE my-link\n' \
+  | nc localhost 7070</code></pre></div><button @click="copyText(`printf 'PING\\nRESOLVE my-link\\n' | nc localhost 7070`)">Copy</button></article>
+            <article class="ops-card"><span class="ops-number">04</span><div><small>SERVICE STATUS</small><h3>API & readiness</h3><div class="ops-links"><a href="/healthz" target="_blank">Health check ↗</a><a href="/readyz" target="_blank">Readiness ↗</a><a href="/openapi.yaml" target="_blank">OpenAPI YAML ↗</a></div></div></article>
+          </div>
+        </section>
+      </main>
+    </section>
+
+  </div>
+
+  <div class="toast" x-show="toast.message" x-transition x-cloak :class="toast.type"><span x-text="toast.type === 'error' ? '!' : '✓'"></span><p x-text="toast.message"></p></div>
+</body>
+</html>
