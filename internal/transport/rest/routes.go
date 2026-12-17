@@ -27,6 +27,9 @@ func (s *Server) routes() http.Handler {
 		_, _ = w.Write(openAPI)
 	})
 	mux.HandleFunc("GET /ws/live", s.live)
+	if s.metricsHandler != nil {
+		mux.Handle("GET /metrics", s.metricsHandler)
+	}
 
 	if s.accounts != nil {
 		mux.HandleFunc("POST /api/v1/auth/register", s.register)
@@ -41,13 +44,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /{code}", s.redirect)
 	mux.HandleFunc("/", notFound)
 	// Unknown routes return JSON, not ServeMux's implicit HEAD or path redirects.
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.instrument(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead || path.Clean(r.URL.EscapedPath()) != r.URL.EscapedPath() {
 			notFound(w, r)
 			return
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func notFound(w http.ResponseWriter, _ *http.Request) {

@@ -28,11 +28,14 @@ type Server struct {
 	ingester   click.Ingester
 	aggregator click.Aggregator
 	publisher  click.Publisher
+	metrics    Metrics
 	ready      func(context.Context) error
 	now        func() time.Time
 	ipKey      []byte
 	logger     *slog.Logger
 	http       *http.Server
+
+	metricsHandler http.Handler
 
 	mu        sync.Mutex
 	addr      string

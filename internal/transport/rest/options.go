@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/legalt/rd-linkforge/internal/auth"
@@ -14,6 +15,11 @@ import (
 type Accounts interface {
 	Register(context.Context, auth.Credentials) (auth.User, error)
 	Login(context.Context, auth.Credentials) (auth.Token, error)
+}
+
+// Metrics observes each HTTP request under the route pattern that served it.
+type Metrics interface {
+	ObserveRequest(route string, status int, d time.Duration)
 }
 
 // Option configures the REST server before it starts.
@@ -87,6 +93,24 @@ func WithClock(v func() time.Time) Option {
 	return func(s *Server) {
 		if v != nil {
 			s.now = v
+		}
+	}
+}
+
+// WithMetrics reports the route, status and duration of every request.
+func WithMetrics(v Metrics) Option {
+	return func(s *Server) {
+		if v != nil {
+			s.metrics = v
+		}
+	}
+}
+
+// WithMetricsHandler serves h at GET /metrics.
+func WithMetricsHandler(h http.Handler) Option {
+	return func(s *Server) {
+		if h != nil {
+			s.metricsHandler = h
 		}
 	}
 }

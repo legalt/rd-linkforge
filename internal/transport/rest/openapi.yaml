@@ -218,6 +218,17 @@ paths:
           description: The service and its databases are ready.
         '503':
           description: Something that the service needs does not answer.
+  /metrics:
+    get:
+      summary: Service metrics in the Prometheus text format
+      description: Request counts and latency by route pattern, redirect cache lookups, dropped clicks, click queue depth, and Go runtime and process metrics.
+      responses:
+        '200':
+          description: The current metric values.
+          content:
+            text/plain:
+              schema:
+                type: string
   /ws/live:
     get:
       summary: Stream clicks for the authenticated owner
