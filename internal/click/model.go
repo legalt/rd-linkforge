@@ -13,6 +13,8 @@ type Click struct {
 	Referer   string
 	UserAgent string
 	Country   string
+	// OwnerID routes transient live events and is intentionally not persisted.
+	OwnerID string
 }
 
 // Granularity is the bucket width of a time series.
