@@ -248,7 +248,7 @@ an invalid level or invalid command usage exits with code 2.
 
 ```bash
 make            # vet, lint and test — the same gates CI runs
-make build
+make build      # bin/linkforged and bin/linkctl, stamped with the git version
 make test
 make cover
 make bench

@@ -4,12 +4,14 @@
 check: vet lint test ## Run every gate CI runs
 
 BIN_DIR := bin
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 .PHONY: build
-build: ## Compile all packages and write bin/linkforged
+build: ## Compile all packages and write bin/linkforged and bin/linkctl
 	go build ./...
 	cd pkg && go build ./...
 	go build -o $(BIN_DIR)/linkforged ./cmd/linkforged
+	go build -ldflags "-X main.version=$(VERSION)" -o $(BIN_DIR)/linkctl ./cmd/linkctl
 
 .PHONY: up down build-images
 up: ## Build images and start the Docker Compose stack
