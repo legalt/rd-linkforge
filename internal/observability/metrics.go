@@ -14,7 +14,7 @@ type Metrics interface {
 	SetQueueDepth(n int)
 }
 
-// NoopMetrics satisfies Metrics and records nothing. Implemented in M10.
+// NoopMetrics satisfies Metrics and records nothing.
 type NoopMetrics struct{}
 
 var _ Metrics = NoopMetrics{}
