@@ -42,6 +42,7 @@ internal/                   application code
   transport/Server          uniform listener lifecycle                 M6 / M8
   transport/tcp/            persistent line-oriented TCP resolver      M6
   transport/rest/           HTTP routes and embedded OpenAPI contract  M8
+  transport/admin/          pprof profiles on a separate listener      M10
   config/   Loader          environment-only configuration             M3
   observability/Metrics     Prometheus counters and histograms         M10
 ```
@@ -115,6 +116,28 @@ Go runtime (`go_*`) and process (`process_*`) metrics come with them. Redirect p
 histogram_quantile(0.99, sum by (le) (rate(linkforge_http_request_duration_seconds_bucket{route="GET /{code}"}[1m])))
 ```
 
+## Profiling
+
+The `net/http/pprof` profiles are served under `/debug/pprof/` on `LF_ADMIN_ADDR`, a listener of their own that defaults to `127.0.0.1:6060`, so they never reach the public port. In Docker Compose the app listens on `0.0.0.0:6060` inside its container, and the port is published only on the host's loopback.
+
+`make profile` takes a 30-second CPU profile and opens it in the browser; run it while load runs. `PROFILE` picks another profile and `PROFILE_SECONDS` the CPU sampling time:
+
+```bash
+make profile
+make profile PROFILE=heap
+make profile PROFILE=goroutine PPROF_FLAGS=-top    # print instead of opening the browser
+```
+
+The same profiles straight from the Go toolchain:
+
+```bash
+go tool pprof -http=: 'http://localhost:6060/debug/pprof/profile?seconds=30'   # CPU, while load runs
+go tool pprof -http=: http://localhost:6060/debug/pprof/heap                    # live heap
+curl 'http://localhost:6060/debug/pprof/goroutine?debug=1'                      # goroutine stacks
+```
+
+The admin listener shares the lifecycle of the others: on SIGTERM it waits for a profile in progress until the drain deadline.
+
 ## Web app
 
 Start the stack with `docker compose up -d --build --wait`. The Go backend (`app`) still exposes REST and public redirects at [localhost:8080](http://localhost:8080/healthz) and the TCP resolver on port `7070`. To start only the backend and its databases, run `docker compose up -d --build --wait app`.
@@ -134,7 +157,7 @@ docker compose exec postgres psql -U postgres -d linkforge -c "INSERT INTO links
 go run ./cmd/linkctl resolve hello1
 ```
 
-`docker compose stop app` sends SIGTERM: both listeners stop, then the click pipeline flushes queued events before the databases disconnect.
+`docker compose stop app` sends SIGTERM: the HTTP, TCP and admin listeners stop, then the click pipeline flushes queued events before the databases disconnect.
 
 ## Complexity
 
@@ -210,6 +233,7 @@ make build
 make test
 make cover
 make bench
+make profile    # profile the running app (see Profiling)
 ```
 
 Requires Go 1.25+. Linting uses [golangci-lint](https://golangci-lint.run) (`brew install golangci-lint`).
